@@ -17,6 +17,8 @@ defmodule Macaw.Data.Operations.Aggregates do
   | `deviation` | its square root | `nil`, and of one | `:number` | kept |
   | `slope` | the least-squares slope; a number is the point `[i, v]` | `nil`, of one, or every `x` equal | `:number` | dropped |
   | `delta` | the last reading minus the first | `nil` (`0` of one) | `:number` | kept |
+  | `first`, `last` | the reading at the first, the last place, of any kind | `nil` | the input's | kept |
+  | `box` | `%{q1, median, q3, low, high, outliers}`, by `quantile` and `whisker` IQRs | `nil` | `:term` | kept |
 
   The readings come with every `nil` dropped. `min`, `max` and `extent` order times of any
   kinds together, as instants on one scale (`Macaw.Data.Window.compare/2`), and answer the
@@ -24,8 +26,8 @@ defmodule Macaw.Data.Operations.Aggregates do
   reading of the wrong kind is refused before
   the fold, by what each statistic `reads/0` (spec/04 §5): `Macaw.Data.Operations.aggregate/4`
   answers `{["values"], {:reads, kind}}`, and the step naming it refuses the column the same
-  way. Every statistic but `median` and
-  `quantile` has the streaming form, and its `reduce/2` **is** that form folded over the
+  way. Every statistic but `median`,
+  `quantile` and `box` has the streaming form, and its `reduce/2` **is** that form folded over the
   readings, so the two are equal by construction: the mean is a running sum over a count,
   the variance and the slope Welford's one-pass updates, which agree with visualize's
   two-pass values to within floating-point rounding.
@@ -33,7 +35,7 @@ defmodule Macaw.Data.Operations.Aggregates do
 
   alias Macaw.Data.Window
 
-  @doc "The modules of the thirteen statistics, in spec/04 §5's order."
+  @doc "The modules of the sixteen statistics, in spec/04 §5's order."
   @spec all() :: [module()]
   def all do
     [
@@ -49,7 +51,10 @@ defmodule Macaw.Data.Operations.Aggregates do
       __MODULE__.Variance,
       __MODULE__.Deviation,
       __MODULE__.Slope,
-      __MODULE__.Delta
+      __MODULE__.Delta,
+      __MODULE__.First,
+      __MODULE__.Last,
+      __MODULE__.Box
     ]
   end
 
@@ -448,8 +453,13 @@ defmodule Macaw.Data.Operations.Aggregates do
     @impl true
     def reduce([], _options), do: nil
 
-    def reduce(values, %{"p" => p}) do
-      sorted = Aggregates.sorted(name(), values)
+    def reduce(values, %{"p" => p}), do: at(Aggregates.sorted(name(), values), p)
+
+    @doc false
+    # The `p`-quantile of readings already sorted into a tuple, at least one: `box` reads
+    # its quartiles here, so the two agree by construction.
+    @spec at(tuple(), number()) :: number() | {:error, :overflow}
+    def at(sorted, p) do
       n = tuple_size(sorted)
       i = (n - 1) * p
       i0 = trunc(i)
@@ -666,5 +676,150 @@ defmodule Macaw.Data.Operations.Aggregates do
 
     def finish({first, last}, _options),
       do: Aggregates.checked(Macaw.Data.Checked.subtract(last, first))
+  end
+
+  defmodule First do
+    @moduledoc """
+    `first`: the reading at the first place, of any kind and kept as it is (spec/04 §5).
+    Its combining form keeps the earlier run's, so chunks merged in order give the first.
+    """
+    @behaviour Macaw.Data.Aggregate
+    alias Macaw.Data.Operations.Aggregates
+
+    @impl true
+    def name, do: "first"
+
+    @impl true
+    def reads, do: :any
+    @impl true
+    def options, do: []
+    @impl true
+    def output(type, _options), do: type
+    @impl true
+    def keeps_unit?, do: true
+    @impl true
+    def reduce(values, options), do: Aggregates.fold(__MODULE__, values, options)
+    # A reading is never `nil` (spec/04 §1.2), so `nil` is the state of none.
+    @impl true
+    def init(_options), do: nil
+    @impl true
+    def step(nil, value, _options), do: value
+    def step(first, _value, _options), do: first
+    @impl true
+    def finish(first, _options), do: first
+    @impl true
+    def merge(nil, other, _options), do: other
+    def merge(first, _other, _options), do: first
+  end
+
+  defmodule Last do
+    @moduledoc """
+    `last`: the reading at the last place, of any kind and kept as it is (spec/04 §5). Its
+    combining form keeps the later run's, so chunks merged in order give the last.
+    """
+    @behaviour Macaw.Data.Aggregate
+    alias Macaw.Data.Operations.Aggregates
+
+    @impl true
+    def name, do: "last"
+
+    @impl true
+    def reads, do: :any
+    @impl true
+    def options, do: []
+    @impl true
+    def output(type, _options), do: type
+    @impl true
+    def keeps_unit?, do: true
+    @impl true
+    def reduce(values, options), do: Aggregates.fold(__MODULE__, values, options)
+    # A reading is never `nil` (spec/04 §1.2), so `nil` is the state of none.
+    @impl true
+    def init(_options), do: nil
+    @impl true
+    def step(_last, value, _options), do: value
+    @impl true
+    def finish(last, _options), do: last
+    @impl true
+    def merge(last, nil, _options), do: last
+    def merge(_last, other, _options), do: other
+  end
+
+  defmodule Box do
+    @moduledoc """
+    `box`: a box plot's summary of numbers, `%{q1, median, q3, low, high, outliers}`
+    (spec/04 §5). The quartiles are `quantile`'s at 0.25, 0.5 and 0.75. The fences lie
+    `whisker` IQRs (`q3 − q1`) beyond the box: `low` and `high` are the least and the
+    greatest readings within them, and `outliers` the readings beyond them, in the
+    readings' order. A fence past a float's range bounds no reading. It needs every
+    reading, so it has no streaming form.
+    """
+    @behaviour Macaw.Data.Aggregate
+    alias Macaw.Data.Checked
+    alias Macaw.Data.Operations.Aggregates
+    alias Macaw.Data.Operations.Aggregates.Quantile
+    alias Macaw.Data.Operations.Option
+
+    @impl true
+    def name, do: "box"
+
+    @impl true
+    def reads, do: :number
+
+    @impl true
+    def options,
+      do: [
+        {"whisker", %Option{type: :positive, default: 1.5, doc: "the whiskers' reach, in IQRs"}}
+      ]
+
+    @impl true
+    def output(_type, _options), do: :term
+    @impl true
+    def keeps_unit?, do: true
+
+    @impl true
+    def reduce([], _options), do: nil
+
+    def reduce(values, %{"whisker" => whisker}) do
+      sorted = Aggregates.sorted(name(), values)
+
+      case Enum.map([0.25, 0.5, 0.75], &Quantile.at(sorted, &1)) do
+        [q1, median, q3] when is_number(q1) and is_number(median) and is_number(q3) ->
+          reach = reach(q1, q3, whisker)
+          fences = {Checked.subtract(q1, reach), Checked.add(q3, reach)}
+          within = sorted |> Tuple.to_list() |> Enum.filter(&within?(&1, fences))
+
+          %{
+            q1: q1,
+            median: median,
+            q3: q3,
+            low: List.first(within),
+            high: List.last(within),
+            outliers: Enum.reject(values, &within?(&1, fences))
+          }
+
+        quartiles ->
+          Enum.find(quartiles, &(not is_number(&1)))
+      end
+    end
+
+    # `whisker · (q3 − q1)`, or `:overflow` past a float's range. An IQR past the range
+    # is read by halves, so a whisker below one still reaches as far as it says.
+    defp reach(q1, q3, whisker) do
+      case Checked.subtract(q3, q1) do
+        :overflow ->
+          q3
+          |> Checked.divide(2)
+          |> Checked.subtract(Checked.divide(q1, 2))
+          |> Checked.multiply(Checked.multiply(whisker, 2))
+
+        iqr ->
+          Checked.multiply(iqr, whisker)
+      end
+    end
+
+    # Whether a reading lies within the fences; a fence past a float's range bounds none.
+    defp within?(value, {below, above}),
+      do: (below == :overflow or value >= below) and (above == :overflow or value <= above)
   end
 end

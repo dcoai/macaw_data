@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The aggregates `first`, `last` and `box`** (#309, #314, spec/04 §5), in `macaw_data`'s own package and so reachable from a stored function through `Macaw.Data.Ops`. `first` and `last` (`Macaw.Data.Operations.Aggregates.First`, `Macaw.Data.Operations.Aggregates.Last`) answer the reading at either end, of any kind and as it is, `nil` of none. Their streaming forms are exact and their combining forms merge in chunk order, so `aggregate` and `bin` by them are combines and give an OHLC candle beside `min` and `max`. `box` (`Macaw.Data.Operations.Aggregates.Box`) answers `%{q1, median, q3, low, high, outliers}`: the quartiles by `quantile`'s interpolation, to the bit, and the whiskers `whisker` IQRs beyond the box (`1.5` by default). It needs every reading, so a step by it is global. A `whisker` that is not a positive number is `{["whisker"], {:type, :positive}}`, never a raise.
+
 ## v0.18.0 (2026-11-16)
 
 **`Macaw.Data.Window.check/2` answers every malformed axis as a fault, a column of number pairs is inferred `:point`, `Macaw.Data.Table.get/2` reads a present key with one match, and a stale kernel library is refused at start** (#294, #295, #297, #298, #300). It changes behavior for a caller that relied on a malformed region key or box passing, and for a reader of an inferred column's type. So this is a minor.

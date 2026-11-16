@@ -152,7 +152,14 @@ defmodule Macaw.Data.Operations.FaultsTest do
       fixed_map(%{
         op: constant("aggregate"),
         field: one_of([field(), list_of(field(), length: 2)]),
-        fn: member_of(~w(count sum mean min max extent slope delta distinct)),
+        fn: member_of(~w(count sum mean min max extent slope delta distinct first last box)),
+        by: one_of([constant(nil), field()])
+      }),
+      fixed_map(%{
+        op: constant("aggregate"),
+        field: field(),
+        fn: constant("box"),
+        whisker: one_of([value(), float(min: 0.1, max: 3.0)]),
         by: one_of([constant(nil), field()])
       }),
       fixed_map(%{op: constant("sum"), field: field(), by: one_of([constant(nil), field()])}),

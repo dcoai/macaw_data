@@ -1,5 +1,5 @@
 defmodule Macaw.Data.Operations.AggregatesTest do
-  # The thirteen statistics (spec/04 §5), on visualize's `Visualize.Data` fixtures and
+  # The sixteen statistics (spec/04 §5), on visualize's `Visualize.Data` fixtures and
   # doc examples (its `visualize_test.exs` and `data_test.exs`), each value written as
   # visualize answers it; through `Operations.aggregate/4`, the readings' nils dropped.
   use ExUnit.Case, async: true
@@ -152,7 +152,7 @@ defmodule Macaw.Data.Operations.AggregatesTest do
 
     @tag verifies: "operations-statistics-values"
     test "output types and units: kept exactly for the statistics of the reading's kind" do
-      kept = ~w(min max extent sum mean median quantile deviation delta)
+      kept = ~w(min max extent sum mean median quantile deviation delta first last box)
 
       for module <- Aggregates.all() do
         assert module.keeps_unit?() == module.name() in kept, module.name()
@@ -161,13 +161,16 @@ defmodule Macaw.Data.Operations.AggregatesTest do
       assert Aggregates.Min.output(:time, %{}) == :time
       assert Aggregates.Max.output(:number, %{}) == :number
       assert Aggregates.Extent.output(:time, %{}) == :term
+      assert Aggregates.First.output(:time, %{}) == :time
+      assert Aggregates.Last.output(:category, %{}) == :category
+      assert Aggregates.Box.output(:number, %{}) == :term
 
       for module <- Aggregates.all(),
-          module.name() not in ~w(min max extent),
+          module.name() not in ~w(min max extent first last box),
           do: assert(module.output(:number, %{}) == :number)
 
       assert Enum.map(Aggregates.all(), & &1.name()) ==
-               ~w(count distinct min max extent sum mean median quantile variance deviation slope delta)
+               ~w(count distinct min max extent sum mean median quantile variance deviation slope delta first last box)
     end
 
     @tag verifies: "operations-statistics-values"
@@ -186,6 +189,9 @@ defmodule Macaw.Data.Operations.AggregatesTest do
       assert_in_delta Aggregates.Deviation.reduce(v, %{}), :math.sqrt(3.2), 1.0e-12
       assert_in_delta Aggregates.Slope.reduce(v, %{}), 0.4, 1.0e-12
       assert Aggregates.Delta.reduce(v, %{}) == 2
+      assert Aggregates.First.reduce(v, %{}) == 3
+      assert Aggregates.Last.reduce(v, %{}) == 5
+      assert Aggregates.Box.reduce(v, %{"whisker" => 1.5}).median == 3
     end
 
     @tag verifies: "operations-statistics-values"
@@ -259,10 +265,10 @@ defmodule Macaw.Data.Operations.AggregatesTest do
   end
 
   describe "the streaming form (spec/04 §5)" do
-    @streaming ~w(count distinct min max extent sum mean variance deviation slope delta)
+    @streaming ~w(count distinct min max extent sum mean variance deviation slope delta first last)
 
     @tag verifies: "operations-statistics-stream"
-    test "exactly the statistics but median and quantile give it" do
+    test "exactly the statistics but median, quantile and box give it" do
       for module <- Aggregates.all() do
         Code.ensure_loaded!(module)
         assert function_exported?(module, :step, 3) == module.name() in @streaming
@@ -288,10 +294,10 @@ defmodule Macaw.Data.Operations.AggregatesTest do
   end
 
   describe "the combining form (spec/04 §5)" do
-    @combining ~w(count min max extent sum mean)
+    @combining ~w(count min max extent sum mean first last)
 
     @tag verifies: "operations-statistics-combine"
-    test "exactly count, min, max, extent, sum and mean give it" do
+    test "exactly count, min, max, extent, sum, mean, first and last give it" do
       for module <- Aggregates.all() do
         Code.ensure_loaded!(module)
         assert function_exported?(module, :merge, 3) == module.name() in @combining
