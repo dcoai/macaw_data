@@ -1516,3 +1516,23 @@ start_link judges every definition and option in the caller, every fault at once
 ```test:telemetry-life
 calls answer values when the collector is gone and its handler is detached; a collector that stops during a call is a value, not an exit
 ```
+
+### 10.4 Static {#sources-static}
+
+**`Macaw.Data.Source.Static`: a source of fixed data** (macaw_data#308), so a tutorial, a test fixture or a demo reads rows written once with no source of its own (research #36's static source).
+- **`new(rows, opts)`** takes rows in any shape a delivery takes (§3): row maps, tuples or a tensor with `names:`, a map or keyword list of columns, or a `Macaw.Data.Table`. Its schema is `schema:`, a `%Schema{}`, its map form (§1.11) or the fields `Schema.new/1` takes; without one, the schema is inferred, each column of the type `Table.column_types/1` reads, a column it leaves out (mixed or empty) `:text`, and the one `:time` column, when there is exactly one, the window field. The description's other facts are its options (§2.1): `params:`, `viewer_independent:` (`true`), `lateness:`, `idle_after:` and `chunk_span:`.
+- **The rows are judged against the schema** as the kit judges a source's answer (§9's `:deliveries`), so a static source passes the kit as built: a column the schema does not describe is `{[:rows, name], :undescribed}`, a value its field's type does not pack `{[:rows, name, i], {:type, type}}` (a table's column of another type `{[:rows, name], {:type, type}}`), and a declared identity field without a value in some row `{[:rows, name], :no_identity}`. Tuple rows without names are `{[:names], :required}`.
+- **Its faults** are besides `{[], {:type, :keyword}}` and `{[key], :unknown_key}` for its options, `Delivery.new/2`'s for the rows and names, the schema's under `[:schema]` (`{[:schema], {:type, :schema}}` for a term that is neither a schema nor a form of one), and `Description.new/1`'s.
+- **As a source** it is pulled, never pushed, and `describe/2` reads the value alone, no I/O. It answers every request with its rows as given, naming its schema's version and serving the request's parameters, defaults filled in. **`supports` is what the stored answer honors without recomputing it:** one stored answer honors no capability for every request, so it is `[]`, and a window, box, region, `latest`, order or budget a request asks is finished by the runtime (§2.4), which only removes rows. A static source never trims, re-orders or reduces its own rows. **It reads no clock:** the request's `now` is the only time there is, so one request has one answer whatever its `now`. It answers every viewer alike. It is a plain value, holding no process.
+
+```test:static-new
+rows as row maps, tuples with names, a column map, keyword columns and a table, under a schema given as a struct, its map form or its fields, answer as given and name its version; an inferred schema types each column by column_types/1, a mixed or empty one text, a sole time column the window field; the description's options are a description's, supports empty and viewer independence true by default
+```
+
+```test:static-source
+the kit passes for rows inferred, tuples with names, columns under a schema with parameters, and a table; it is pull only, describe reads the value alone, and fetches at any now and by any viewer answer alike; it is a plain value; the request's parameters are served; a window, an order and a budget are finished by the runtime, the source's rows untouched; for generated rows and requests the rows come back as given
+```
+
+```test:static-faults
+an unknown option, options that are no keyword list, rows of no shape, a schema that is none, tuples without names, a schema's own fault, an undescribed column, a value its type does not pack, a table's column of another type, an identity without a value and a description's fault are each answered; new!/2 raises them in words
+```

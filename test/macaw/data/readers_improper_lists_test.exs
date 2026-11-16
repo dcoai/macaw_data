@@ -376,6 +376,24 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   end
 
   @tag verifies: "data-errors-readers"
+  test "Source.Static.new/2: its rows, names, schema and description's options" do
+    alias Macaw.Data.Source.Static
+
+    inputs = [
+      {[%{"t" => 1, "v" => [1, 2]}],
+       [schema: Schema.to_map(Schema.new!(%{"t" => %{type: :number}, "v" => %{type: :text}}))]},
+      {[{1, 2}], [names: ["t", "v"], params: %{"p" => %{type: :category, values: ["a", "b"]}}]},
+      {%{"t" => [1, 2]}, [schema: %{"t" => %{type: :category, values: ["x", "y"]}}]}
+    ]
+
+    for input <- inputs do
+      assert raised(improper(input), fn {rows, opts} ->
+               answers(fn -> Static.new(rows, opts) end, fn -> Static.new!(rows, opts) end)
+             end) == []
+    end
+  end
+
+  @tag verifies: "data-errors-readers"
   test "Source.Combined.new/2: its parts and options" do
     alias Macaw.Data.Source.{Combined, Signal}
 
@@ -457,6 +475,12 @@ defmodule Macaw.Data.ReadersImproperListsTest do
     assert {:error, [_ | _]} = Delivery.rows(delivery)
     assert {:error, [_ | _]} = Delivery.table(delivery)
     assert {:error, [_ | _]} = Delivery.named_rows(delivery)
+
+    # Tuple rows read by their names, or a list of columns, improper (#312).
+    for rows <- [[{1, 2} | :improper], [{"t", [1]} | :improper]] do
+      delivery = Delivery.new!(rows, names: ["a", "b"])
+      assert Delivery.named_rows(delivery) == {:error, [{[:rows], {:type, :source}}]}
+    end
 
     assert raised(improper(served: %{window: [1, 2]}), fn opts ->
              answers(fn -> Delivery.new([], opts) end, fn -> Delivery.new!([], opts) end)

@@ -562,6 +562,35 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   end
 
   @tag verifies: "data-errors-readers"
+  property "Source.Static.new/2 answers any rows and options as a value or faults" do
+    alias Macaw.Data.Source.Static
+
+    keys = [:schema, :names, :params, :viewer_independent, :lateness, :idle_after, :chunk_span]
+    schema = Schema.new!(%{"t" => %{type: :number, window: true}, "v" => %{type: :number}})
+
+    check all(
+            rows <-
+              one_of([
+                list_of(Gen.map_of(member_of([:t, :v, "t", :w]), leaf(), max_length: 3),
+                  max_length: 3
+                ),
+                list_of(tuple({leaf(), leaf()}), max_length: 3),
+                Gen.map_of(member_of(["t", "v"]), list_of(leaf(), max_length: 3), max_length: 2),
+                value()
+              ]),
+            opts <- options(keys),
+            given <- member_of([schema, Schema.to_map(schema), schema.fields, nil])
+          ) do
+      opts = if is_list(opts) and given != nil, do: [{:schema, given} | opts], else: opts
+
+      with {:ok, static} <-
+             answers(fn -> Static.new(rows, opts) end, fn -> Static.new!(rows, opts) end) do
+        assert {:ok, _description} = Macaw.Data.Source.describe(static, nil)
+      end
+    end
+  end
+
+  @tag verifies: "data-errors-readers"
   property "Source.Combined.new/2 answers any parts and options as a value or faults" do
     alias Macaw.Data.Source.{Combined, Signal}
 
@@ -666,7 +695,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   @tag verifies: "data-errors-readers"
   test "every reader spec/00 §5 names exports its ! twin at its arity" do
     readers = named_readers()
-    assert length(readers) == 32
+    assert length(readers) == 33
 
     for {module, name, arity} <- readers do
       assert Code.ensure_loaded?(module), inspect(module)

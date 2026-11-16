@@ -131,7 +131,9 @@ defmodule Macaw.Data.Table.Edge do
     end
   end
 
-  def named([first | _] = rows, names) when is_tuple(first) and is_list(names) do
+  # An improper list of rows is named as it is, for `source/1` to refuse when it is read.
+  def named([first | _] = rows, names)
+      when is_tuple(first) and is_list(names) and is_proper_list(rows) do
     if columns?(rows, first), do: {:ok, rows}, else: named_rows(rows, names, length(names))
   end
 
@@ -262,7 +264,8 @@ defmodule Macaw.Data.Table.Edge do
   # -- sources --------------------------------------------------------------------------------
 
   # A list is columns when every element names an equal-length column.
-  defp columns?(list, {name, values}) when is_atom(name) or is_binary(name) do
+  defp columns?(list, {name, values})
+       when (is_atom(name) or is_binary(name)) and is_proper_list(list) do
     n = column_length(values)
 
     n != nil and
