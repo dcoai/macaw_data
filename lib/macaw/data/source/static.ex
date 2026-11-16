@@ -21,6 +21,11 @@ defmodule Macaw.Data.Source.Static do
   it is `viewer_independent` unless `viewer_independent: false` says otherwise. It is a
   plain value, holding no process.
 
+  `capture/2` makes one of a source's answer instead: fetched again it answers that same
+  delivery, every served fact included, so a reader draws the state the answer was taken
+  with. `to_map/1` and `to_json/1` write either as data, and `from_map/2` and
+  `from_json/2` read it back.
+
   ## Examples
 
       iex> alias Macaw.Data.{Schema, Source}
@@ -41,6 +46,7 @@ defmodule Macaw.Data.Source.Static do
 
   alias Macaw.Data.{Delivery, Fault, Schema, Table}
   alias Macaw.Data.Source.{Description, Request}
+  alias Macaw.Data.Source.Static.Form
 
   @defaults [
     schema: nil,
@@ -112,10 +118,113 @@ defmodule Macaw.Data.Source.Static do
     end
   end
 
+  @doc """
+  A captured answer as a static source: `delivery`, as some source answered it, and that
+  source's `description`. Fetched again it answers **the same delivery**, its rows and every
+  served fact (`window`, `resolution`, `capped`, `stale`, `reduced_by`, `reduced_with`,
+  `ordered`, `params`, `note`, `position`, `complete_until`) and its `origin`, so a reader
+  draws the state it was taken with (`stale`, `capped`), never a fresh `live`; `as_of` is the
+  captured one, and no clock is read. `{:ok, source}`, or every fault at once.
+
+  Its description is the captured source's, its parameters, `lateness`, `idle_after` and
+  `chunk_span` kept, with `supports: []`: a request asking another window, order or budget
+  is finished by the runtime (spec/01 §2.4), the stored rows never recomputed. It answers
+  every viewer alike, `viewer_independent: true`: a captured answer is the rows of the
+  viewer it was taken for, shown to whoever reads the static source.
+
+  The faults: `{[:delivery], {:type, :delivery}}` and `{[:description], {:type,
+  :description}}` for a term that is no `Macaw.Data.Delivery` or
+  `Macaw.Data.Source.Description`, and each one's own faults under its key, as
+  `Delivery.new/2` and `Description.new/1` judge them; `{[:delivery, :retracted],
+  :increment}` and `{[:delivery, :replace], :increment}` for a pushed increment's changes,
+  since a captured answer is a snapshot (spec/01 §2.5); `{[:delivery, :schema], {:version,
+  named, described}}` for a delivery naming another schema version than the description's;
+  and the rows' faults against the schema under `[:delivery, :rows]`, as `new/2` judges them.
+  """
+  @spec capture(term(), term()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def capture(delivery, description) do
+    case {captured_delivery(delivery), captured_description(description)} do
+      {{:ok, delivery}, {:ok, description}} -> assembled(delivery, description, true)
+      {delivery, description} -> {:error, faults(delivery) ++ faults(description)}
+    end
+  end
+
+  @doc "As `capture/2`, the source alone, raising `Macaw.Data.Error` naming the faults."
+  @spec capture!(term(), term()) :: t()
+  def capture!(delivery, description) do
+    case capture(delivery, description) do
+      {:ok, static} -> static
+      {:error, faults} -> raise Macaw.Data.Error, reason: faults, message: message(faults)
+    end
+  end
+
+  # A delivery judged again by `Delivery.new/2`, as a struct built by hand may hold anything:
+  # one `new/2` built comes back equal.
+  defp captured_delivery(%Delivery{} = d) when is_map(d.served) and not is_struct(d.served) do
+    opts = [
+      names: d.names,
+      types: d.types,
+      served: d.served,
+      schema: d.schema,
+      origin: d.origin,
+      retracted: d.retracted,
+      replace: d.replace
+    ]
+
+    with {:ok, judged} <- under(:delivery, Delivery.new(d.rows, opts)) do
+      case for(key <- [:retracted, :replace], Map.fetch!(judged, key) != [], do: key) do
+        [] -> {:ok, judged}
+        changes -> {:error, for(key <- changes, do: {[:delivery, key], :increment})}
+      end
+    end
+  end
+
+  defp captured_delivery(%Delivery{}), do: {:error, [{[:delivery, :served], {:type, :keyword}}]}
+  defp captured_delivery(_other), do: {:error, [{[:delivery], {:type, :delivery}}]}
+
+  defp captured_description(%Description{} = d) do
+    fields = d |> Map.from_struct() |> Map.merge(%{supports: [], viewer_independent: true})
+    under(:description, Description.new(fields))
+  end
+
+  defp captured_description(_other), do: {:error, [{[:description], {:type, :description}}]}
+
+  @doc false
+  # A delivery and a description as one static source: the delivery naming the schema's
+  # version, its rows the schema's, nothing supported. The forms read through here too.
+  @spec assembled(Delivery.t(), Description.t(), boolean()) ::
+          {:ok, t()} | {:error, [fault(), ...]}
+  def assembled(%Delivery{} = delivery, %Description{schema: schema} = description, captured) do
+    version = Schema.version(schema)
+
+    version_faults =
+      if delivery.schema == version,
+        do: [],
+        else: [{[:delivery, :schema], {:version, delivery.schema, version}}]
+
+    supports_faults =
+      if description.supports == [],
+        do: [],
+        else: [{[:description, :supports], :static}]
+
+    row_faults =
+      if version_faults == [],
+        do: faults(under(:delivery, judged(delivery, schema))),
+        else: []
+
+    case version_faults ++ supports_faults ++ row_faults do
+      [] ->
+        {:ok, %__MODULE__{delivery: delivery, description: description, captured: captured}}
+
+      faults ->
+        {:error, faults}
+    end
+  end
+
   defp built(delivery, schema, opts) do
     with {:ok, schema} <- inferred(schema, delivery),
          {:ok, description} <- description(schema, opts),
-         :ok <- judged(delivery, schema) do
+         {:ok, _table} <- judged(delivery, schema) do
       delivery = %{delivery | schema: Schema.version(schema)}
       {:ok, %__MODULE__{delivery: delivery, description: description}}
     end
@@ -191,15 +300,16 @@ defmodule Macaw.Data.Source.Static do
 
   @doc false
   # The rows held to the schema, as the kit holds a source's answer: every column described,
-  # every value packing as its field's type, every identity field holding a value.
-  @spec judged(Delivery.t(), Schema.t()) :: :ok | {:error, [fault(), ...]}
+  # every value packing as its field's type, every identity field holding a value. The
+  # table they pack into under the schema's types, which the forms write.
+  @spec judged(Delivery.t(), Schema.t()) :: {:ok, Table.t()} | {:error, [fault(), ...]}
   def judged(%Delivery{} = delivery, %Schema{} = schema) do
     with :ok <- named(delivery),
          {:ok, packed} <- under(:rows, Delivery.table(delivery)),
          [] <- undescribed(packed, schema),
          {:ok, typed} <- typed(delivery, packed, schema),
          [] <- identities(typed, schema) do
-      :ok
+      {:ok, typed}
     else
       {:error, faults} -> {:error, faults}
       faults -> {:error, faults}
@@ -269,6 +379,73 @@ defmodule Macaw.Data.Source.Static do
   def fetch(%__MODULE__{delivery: delivery}, %Request{params: params}),
     do: {:ok, %{delivery | served: %{delivery.served | params: params}}}
 
+  # -- forms --------------------------------------------------------------------------------
+
+  @doc """
+  The source's map form, JSON-ready (spec/01 §10.4): `{:ok, map}`, or every value without a
+  form, by path. It holds `"delivery"`, the stored answer: its rows as the columns they pack
+  into under the schema's types (`[name, type, values]` each, in the table's order), its
+  served facts, its origin and its schema's version; `"description"`, its schema in
+  `Macaw.Data.Schema.to_map/1`'s form beside its other facts; and `"captured"`.
+
+  Values are written as JSON holds them, and what it can't by a tag: a `DateTime` in
+  `Etc/UTC` `{"$time": iso}` (the kernel's), a `NaiveDateTime` `{"$naive": iso}`, a `Date`
+  `{"$date": iso}`, a `Duration` `{"$duration": iso}`, a point `{"$point": [x, y]}`, a data
+  color in the colors' form (`Macaw.Layers.Color.Form`). An atom is written as its string,
+  so a name or a category reads back as its string, as a packed table reads it; a key that
+  starts with `$` is written with a second. A value with none of these forms (a time in
+  another zone, a tuple, a function, a string that is not UTF-8) is `{path, {:type, :term}}`.
+  """
+  @spec to_map(t()) :: {:ok, map()} | {:error, [fault(), ...]}
+  def to_map(%__MODULE__{} = static), do: Form.to_map(static)
+
+  @doc "The source's JSON form: `to_map/1`, stamped `\"$version\"` and encoded."
+  @spec to_json(t()) :: {:ok, String.t()} | {:error, [fault(), ...]}
+  def to_json(%__MODULE__{} = static), do: Form.to_json(static)
+
+  @doc """
+  The static source a map form holds: through `macaw_layers`' gates
+  (`Macaw.Layers.Form.gates/3`: the depth and item limits, the version), `limits:`
+  tightening or raising them, then read making no atom (each word through its closed
+  vocabulary) and judged as `capture/2` judges an answer: the rows packed as a
+  `Macaw.Data.Table` of the written types, the delivery by `Delivery.new/2`, the description
+  by `Description.new/1`, its schema by `Macaw.Data.Schema.from_map/1`. `{:ok, source}`, or
+  every fault: a key the form does not have is `{[key], :unknown_key}`, a missing one
+  `{[key], :required}`, a tag it does not read `{path, {:unknown_tag, tag}}`, a value of
+  the wrong shape `{path, {:type, type}}`, and a description supporting anything
+  `{[:description, :supports], :static}`.
+
+  `from_map(to_map(source))` is a source whose `to_map/1` is the same map, which fetched
+  answers the same rows, packed, and the same served facts in the form's terms.
+  """
+  @spec from_map(term(), keyword()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def from_map(map, opts \\ []), do: Form.read(map, opts)
+
+  @doc "As `from_map/2`, raising `Macaw.Data.Error` naming every fault."
+  @spec from_map!(term(), keyword()) :: t()
+  def from_map!(map, opts \\ []) do
+    case from_map(map, opts) do
+      {:ok, static} -> static
+      {:error, faults} -> raise Macaw.Data.Error, reason: faults, message: message(faults)
+    end
+  end
+
+  @doc """
+  The static source a JSON document holds: as `from_map/2`, its bytes and nesting held to
+  the limits before it is decoded.
+  """
+  @spec from_json(term(), keyword()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def from_json(json, opts \\ []), do: Form.read(json, opts)
+
+  @doc "As `from_json/2`, raising `Macaw.Data.Error` naming every fault."
+  @spec from_json!(term(), keyword()) :: t()
+  def from_json!(json, opts \\ []) do
+    case from_json(json, opts) do
+      {:ok, static} -> static
+      {:error, faults} -> raise Macaw.Data.Error, reason: faults, message: message(faults)
+    end
+  end
+
   # -- words --------------------------------------------------------------------------------
 
   @doc "A fault's words (spec/00 §5): this module's, else the library's."
@@ -287,5 +464,14 @@ defmodule Macaw.Data.Source.Static do
   @spec words(term()) :: String.t() | nil
   def words(:undescribed), do: "is a column the schema does not describe"
   def words(:no_identity), do: "is an identity field, and some row has no value for it"
+  def words(:increment), do: "holds a pushed increment's changes; a captured answer is a snapshot"
+  def words(:static), do: "must be empty: a static source honors nothing, finishing does"
+  def words({:unknown_tag, tag}), do: "is a tag #{inspect(tag)} the form does not read"
+
+  def words({:version, named, described}),
+    do: "names schema version #{inspect(named)}, and the description's is #{inspect(described)}"
+
+  def words({:type, :delivery}), do: "must be a Macaw.Data.Delivery"
+  def words({:type, :description}), do: "must be a Macaw.Data.Source.Description"
   def words(_reason), do: nil
 end

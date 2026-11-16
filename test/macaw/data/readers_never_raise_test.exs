@@ -591,6 +591,139 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   end
 
   @tag verifies: "data-errors-readers"
+  property "Source.Static.capture/2 answers any delivery and description as a value or faults" do
+    alias Macaw.Data.{Delivery, Source}
+    alias Macaw.Data.Source.{Signal, Static}
+
+    signal = Signal.new!(:sine, [:t, :v], tick: 20)
+    {:ok, description} = Source.describe(signal, nil)
+
+    {:ok, delivery} =
+      Source.fetch(signal, description, Request.new!(now: ~U[2026-01-01 00:00:00Z]))
+
+    check all(
+            d <-
+              one_of([
+                constant(delivery),
+                map(
+                  tuple({value(), value(), value(), value(), value(), value(), value()}),
+                  fn {rows, served, names, types, schema, origin, retracted} ->
+                    %Delivery{
+                      rows: rows,
+                      served: served,
+                      names: names,
+                      types: types,
+                      schema: schema,
+                      origin: origin,
+                      retracted: retracted
+                    }
+                  end
+                ),
+                map(map_of(atom(:alphanumeric), leaf(), max_length: 2), fn served ->
+                  %{delivery | served: Map.merge(delivery.served, served)}
+                end),
+                map(
+                  list_of(Gen.map_of(member_of(["t", "v", "x"]), leaf(), max_length: 2),
+                    max_length: 3
+                  ),
+                  fn rows ->
+                    %{delivery | rows: rows}
+                  end
+                ),
+                value()
+              ]),
+            desc <-
+              one_of([
+                constant(description),
+                map(tuple({value(), value(), value()}), fn {schema, params, span} ->
+                  %{description | params: params, chunk_span: span}
+                  |> Map.put(:schema, if(is_map(schema), do: description.schema, else: schema))
+                end),
+                value()
+              ])
+          ) do
+      with {:ok, static} <-
+             answers(fn -> Static.capture(d, desc) end, fn -> Static.capture!(d, desc) end) do
+        assert {:ok, _delivery} =
+                 Source.fetch(
+                   static,
+                   static.description,
+                   Request.new!(now: ~U[2026-01-01 00:00:00Z])
+                 )
+      end
+    end
+  end
+
+  @tag verifies: "data-errors-readers"
+  property "Source.Static.from_map/2 and from_json/2 answer any document as a source or faults" do
+    alias Macaw.Data.Source.{Signal, Static}
+
+    {:ok, rows} = Static.to_map(Static.new!([%{"t" => 1, "v" => 2.5}, %{"t" => 2, "v" => nil}]))
+
+    signal = Signal.new!(:sine, [:t, :v], tick: 20)
+    {:ok, description} = Macaw.Data.Source.describe(signal, nil)
+
+    {:ok, delivery} =
+      Macaw.Data.Source.fetch(signal, description, Request.new!(now: ~U[2026-01-01 00:00:00Z]))
+
+    {:ok, captured} = Static.to_map(Static.capture!(delivery, description))
+
+    paths = [
+      ["captured"],
+      ["delivery"],
+      ["delivery", "columns"],
+      ["delivery", "served"],
+      ["delivery", "served", "window"],
+      ["delivery", "served", "reduced_with"],
+      ["delivery", "served", "resolution"],
+      ["delivery", "origin"],
+      ["delivery", "schema"],
+      ["description"],
+      ["description", "schema"],
+      ["description", "params"],
+      ["description", "supports"],
+      ["description", "chunk_span"]
+    ]
+
+    tagged =
+      map(
+        tuple(
+          {member_of(~w($time $naive $date $duration $point $rgb $color $nope $$x)),
+           document_value()}
+        ),
+        fn {tag, payload} -> %{tag => payload} end
+      )
+
+    check all(
+            base <- member_of([rows, captured]),
+            path <- member_of(paths),
+            replacement <- one_of([document_value(), tagged, list_of(tagged, max_length: 2)]),
+            extra <-
+              Gen.map_of(string(:alphanumeric, max_length: 3), document_value(), max_length: 2),
+            json <-
+              one_of([
+                string(:printable, max_length: 20),
+                member_of([
+                  ~s({"$version": 1}),
+                  ~s({"$version": 2, "captured": true}),
+                  "[1, {",
+                  "null"
+                ])
+              ])
+          ) do
+      map = put_in(base, path, replacement)
+      answers(fn -> Static.from_map(map) end, fn -> Static.from_map!(map) end)
+
+      merged = Map.merge(base, extra)
+      answers(fn -> Static.from_map(merged) end, fn -> Static.from_map!(merged) end)
+
+      written = JSON.encode!(map)
+      answers(fn -> Static.from_json(written) end, fn -> Static.from_json!(written) end)
+      answers(fn -> Static.from_json(json) end, fn -> Static.from_json!(json) end)
+    end
+  end
+
+  @tag verifies: "data-errors-readers"
   property "Source.Combined.new/2 answers any parts and options as a value or faults" do
     alias Macaw.Data.Source.{Combined, Signal}
 
@@ -695,7 +828,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   @tag verifies: "data-errors-readers"
   test "every reader spec/00 §5 names exports its ! twin at its arity" do
     readers = named_readers()
-    assert length(readers) == 33
+    assert length(readers) == 36
 
     for {module, name, arity} <- readers do
       assert Code.ensure_loaded?(module), inspect(module)

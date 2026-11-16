@@ -394,6 +394,56 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   end
 
   @tag verifies: "data-errors-readers"
+  test "Source.Static.capture/2, from_map/2 and from_json/2: a delivery's, a description's and a form's lists" do
+    alias Macaw.Data.Source.Static
+
+    schema = Schema.new!(%{"t" => %{type: :number, window: true}, "v" => %{type: :number}})
+
+    delivery =
+      Delivery.new!([%{"t" => 1, "v" => 2}],
+        served: [window: [1, 2], params: %{"p" => [1]}],
+        schema: Schema.version(schema)
+      )
+
+    description =
+      Description.new!(schema: schema, params: %{"p" => %{type: :term, values: [[1], [2]]}})
+
+    # A struct is whole, so each of its fields' lists is made improper in turn.
+    inputs =
+      for {key, value} <- Map.from_struct(delivery),
+          input <- improper(value),
+          do: {Map.put(delivery, key, input), description}
+
+    inputs =
+      inputs ++
+        for {key, value} <- Map.from_struct(description),
+            input <- improper(value),
+            do: {delivery, Map.put(description, key, input)}
+
+    assert inputs != []
+
+    assert raised(inputs, fn {delivery, description} ->
+             answers(fn -> Static.capture(delivery, description) end, fn ->
+               Static.capture!(delivery, description)
+             end)
+           end) == []
+
+    {:ok, form} = Static.to_map(Static.capture!(delivery, description))
+
+    assert raised(improper(form), fn form ->
+             answers(fn -> Static.from_map(form) end, fn -> Static.from_map!(form) end)
+           end) == []
+
+    assert raised(improper(limits: [items: 10]), fn opts ->
+             json = JSON.encode!(form)
+
+             answers(fn -> Static.from_json(json, opts) end, fn ->
+               Static.from_json!(json, opts)
+             end)
+           end) == []
+  end
+
+  @tag verifies: "data-errors-readers"
   test "Source.Combined.new/2: its parts and options" do
     alias Macaw.Data.Source.{Combined, Signal}
 
