@@ -399,10 +399,19 @@ defmodule Macaw.Data.Operations.GlobalTest do
     test "every table operation runs without Table.rows/1 or Operations.table/2" do
       rows =
         for i <- 0..199,
-            do: %{"t" => i, "v" => rem(i * 7, 13), "w" => i, "k" => "k#{rem(i, 3)}", "s" => "s"}
+            do: %{
+              "t" => i,
+              "v" => rem(i * 7, 13),
+              "w" => i,
+              "k" => "k#{rem(i, 3)}",
+              "s" => "s",
+              "d" => DateTime.add(~U[2026-01-01 00:00:00Z], i, :hour)
+            }
+
+      header = @header ++ [{"d", :time}]
 
       table =
-        Table.new!(for({name, type} <- @header, do: {name, type, Enum.map(rows, & &1[name])}),
+        Table.new!(for({name, type} <- header, do: {name, type, Enum.map(rows, & &1[name])}),
           origin: %{source: "s", resolution: 1, window: "t", span: 50}
         )
 
@@ -424,7 +433,9 @@ defmodule Macaw.Data.Operations.GlobalTest do
         %{op: "aggregate", field: "v", fn: "median", by: "k"},
         %{op: "sum", field: "v", by: "k"},
         %{op: "spectrum", field: "v", time: "t"},
-        %{op: "density", field: "v", by: "k", n: 8}
+        %{op: "density", field: "v", by: "k", n: 8},
+        %{op: "cumulative", field: "v", by: "k", order: "t"},
+        %{op: "time_parts", field: "d", parts: [:day, :hour]}
       ]
 
       assert Enum.sort(Enum.uniq(Enum.map(nodes, & &1.op))) ==

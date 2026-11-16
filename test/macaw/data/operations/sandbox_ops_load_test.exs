@@ -16,7 +16,8 @@ defmodule Macaw.Data.Operations.SandboxOpsLoadTest do
               v: rem(i * 7919, 1000) / 10,
               k: "k#{rem(i, 7)}",
               a: rem(i, 13),
-              b: rem(i, 5)
+              b: rem(i, 5),
+              at: DateTime.add(~U[2026-01-01 00:00:00Z], i * 3600)
             }
 
   # One call of each table operation, every stack offset among them, and each statistic.
@@ -37,7 +38,10 @@ defmodule Macaw.Data.Operations.SandboxOpsLoadTest do
     {"aggregate", ~S|%{field: "v", fn: "median", by: "k"}|},
     {"sum", ~S|%{field: "v", by: "k"}|},
     {"spectrum", ~S|%{field: "v", time: "t"}|},
-    {"density", ~S|%{field: "v", by: "k"}|}
+    {"density", ~S|%{field: "v", by: "k"}|},
+    {"cumulative", ~S|%{field: "v", by: "k", order: "t"}|},
+    {"time_parts",
+     ~S|%{field: "at", parts: [:year, :iso_week, :weekday, :hour], time_zone: "+02:00"}|}
   ]
 
   defp idle_and_saturated(calls) do

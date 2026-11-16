@@ -802,9 +802,9 @@ defmodule Macaw.Data.Operations.TransformsTest do
 
   describe "the package" do
     @tag verifies: "operations-table-package"
-    test "the thirteen table operations are macaw_data's transforms, every one needing nothing" do
+    test "the fifteen table operations are macaw_data's transforms, every one needing nothing" do
       assert Enum.map(Transforms.all(), & &1.name()) ==
-               ~w(filter take window lttb m4 sort fold stack bin aggregate sum spectrum density)
+               ~w(filter take window lttb m4 sort fold stack bin aggregate sum spectrum density cumulative time_parts)
 
       for module <- Transforms.all() do
         assert module.needs() == []

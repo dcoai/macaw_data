@@ -364,7 +364,7 @@ Derivations that need raw rows or the store stay **inside the source**, never in
 
 <!-- surfex: class orientation -->
 
-The operations a design applies to its data and the operations a derived source may call are **the same code**, specified in [04 — Operations](04-operations.md): the transform and aggregate behaviors, the registry of enabled packages, the thirteen table operations and the sixteen statistics. A stored function reaches them through `Macaw.Data.Ops` by literal name, and the sandbox's allowlist for them is generated from the registry, never written by hand ([04 §6](04-operations.md#operations-sandbox)). Transforms that need geometry are never on it, since a derived source has no frame.
+The operations a design applies to its data and the operations a derived source may call are **the same code**, specified in [04 — Operations](04-operations.md): the transform and aggregate behaviors, the registry of enabled packages, the fifteen table operations and the sixteen statistics. A stored function reaches them through `Macaw.Data.Ops` by literal name, and the sandbox's allowlist for them is generated from the registry, never written by hand ([04 §6](04-operations.md#operations-sandbox)). Transforms that need geometry are never on it, since a derived source has no frame.
 
 ## 6. The sandbox {#derived-sandbox}
 

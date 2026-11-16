@@ -61,6 +61,23 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
           fixed_map(%{"field" => constant("x"), "fn" => aggregate}),
           fixed_map(%{"field" => constant("x"), "thresholds" => list_of(amount(), max_length: 3)})
         ]),
+      "cumulative" =>
+        fixed_map(%{
+          "field" => member_of(["x", "y"]),
+          "fn" => member_of(~w(sum count min max mean)),
+          "order" => member_of(["y", "z"]),
+          "by" => constant("g")
+        }),
+      "time_parts" =>
+        fixed_map(%{
+          "field" => member_of(["x", "g"]),
+          "parts" =>
+            list_of(member_of(~w(year quarter month iso_week weekday day day_of_year hour)),
+              min_length: 1,
+              max_length: 3
+            ),
+          "time_zone" => member_of(["Etc/UTC", "+05:30", "Nowhere/Else"])
+        }),
       "density" =>
         one_of([
           fixed_map(%{"field" => constant("x"), "n" => integer(2..5)}),
@@ -171,6 +188,16 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
   @tag verifies: "operations-extreme-values"
   property "bin answers any number column, through its edges and its aggregate" do
     each_answers("bin")
+  end
+
+  @tag verifies: "operations-extreme-values"
+  property "cumulative answers any number column, through every running statistic" do
+    each_answers("cumulative")
+  end
+
+  @tag verifies: "operations-extreme-values"
+  property "time_parts answers any number column, refusing it as no time" do
+    each_answers("time_parts")
   end
 
   @tag verifies: "operations-extreme-values"

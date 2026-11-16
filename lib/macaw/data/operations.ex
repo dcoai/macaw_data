@@ -515,6 +515,7 @@ defmodule Macaw.Data.Operations do
   defp reading(:positive), do: "a number above zero"
   defp reading(:comparable), do: "a number among numbers, or a time among times"
   defp reading(:point), do: "a number or a point [x, y]"
+  defp reading(:instant), do: "a time"
 
   defp words(:field), do: "a field name"
   defp words(:name), do: "a column name"

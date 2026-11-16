@@ -58,7 +58,8 @@ defmodule Macaw.Data.Operations.ParallelTest do
     %{op: "fold", fields: ["v", "w"]},
     %{op: "stack", fields: ["v", "w"]},
     %{op: "spectrum", field: "v", time: "t"},
-    %{op: "density", field: "v", by: "k", n: 16}
+    %{op: "density", field: "v", by: "k", n: 4},
+    %{op: "cumulative", field: "w", by: "k", order: "v"}
   ]
 
   @schema Macaw.Data.Schema.new!(%{

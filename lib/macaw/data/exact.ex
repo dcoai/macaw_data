@@ -50,6 +50,35 @@ defmodule Macaw.Data.Exact do
   def value({ints, nil}), do: {:ok, ints}
   def value({ints, floats}), do: to_float((ints <<< 1074) + units(floats))
 
+  @typedoc """
+  A running exact sum, read after every reading: the integers' sum, and the floats' sum as
+  its exact count of 2^-1074 units, or nil when no float was added. A `t/0` keeps its
+  floats by exponent and counts their units at each read, which a running sum would pay
+  once a reading; this one counts each float's units as it is added.
+  """
+  @type running :: {integer(), integer() | nil}
+
+  @doc false
+  @spec running_zero() :: running()
+  def running_zero, do: {0, nil}
+
+  @doc false
+  @spec running_add(running(), number()) :: running()
+  def running_add({ints, units}, n) when is_integer(n), do: {ints + n, units}
+
+  def running_add({ints, units}, f) when is_float(f) do
+    <<sign::1, exp::11, frac::52>> = <<f::float>>
+    m = if exp == 0, do: frac, else: frac ||| 1 <<< 52
+    m = if sign == 1, do: -m, else: m
+    {ints, (units || 0) + (m <<< max(exp - 1, 0))}
+  end
+
+  @doc false
+  # The running sum's value, as `value/1` reads the same readings' `t/0`: the same bits.
+  @spec running_value(running()) :: {:ok, number()} | {:error, :overflow}
+  def running_value({ints, nil}), do: {:ok, ints}
+  def running_value({ints, units}), do: to_float((ints <<< 1074) + units)
+
   # The floats' sum as the exact integer count of 2^-1074 it is: a mantissa at biased
   # exponent `exp` counts 2^(exp - 1) units, a subnormal's (exponent 0) one.
   defp units(floats),

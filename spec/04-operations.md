@@ -112,8 +112,8 @@ A view is `{chunk, first, count}`, the run of a chunk the input reads (`Table.ch
 
 - **Per row** (`:row`): `filter`, `take` and `window` without `latest`. Each chunk is worked by itself, and **the merge is concatenation**. A per-row step's part is a selection of its view's rows: `:all`, the view passed through unchanged, its chunk the input's; `:none`, dropped; `{:run, first, count}`, a run of it, cut without copying; or `{:rows, indexes}`, those rows, every column gathered into a new chunk by copying its slots (`Table.Chunk.gather/5`), whose id is `{input's id, step key}`. The output keeps the input's columns and the column it is known to be sorted by (`Table.sorted/1`).
 - **A combine** (`:combine`): `sum`; `m4` and `lttb` (§4.5.1); `aggregate` and `bin` with no `fn` or one with the combining form (§1.2: `count`, `sum`, `mean`, `min`, `max`, `extent`, `first`, `last`); `window` with `latest`; and `density`, its bandwidths bound over the whole input (§4.12). Each chunk's part is a **partial**, and the step declares `combine(node, a, b)`, the partials of two runs merged, the first's chunks before the second's, and `finish(node, merged, %{input, key})`, its table from the merged partial (`nil` for an input of no chunks). `combine/3` is **associative**: the partials are merged in the input's chunk order, and any grouping of them, any tree, gives the same merged partial, so per-chunk partials may be kept and merged again, and any chunking gives `Table.equal?/2` results. Where a step's order matters (groups in order of first appearance, `latest`'s ties, `bin`'s readings) the merge keeps it: the first run's before the second's. A combine's output is one chunk over every input chunk (`Step.output/3`, `Table.Chunk.combine/3`), its key the step's identity over every part's key, or gathered rows named by the rows they hold (`latest`). An exact sum is what makes a floating-point sum combine: any grouping of the same readings gives the same bits (§5).
-- **Global** (`:global`): `sort`, `stack`, `spectrum`, and `aggregate` and `bin` with an `fn` that has no combining form (`median`, `quantile`, `box`, `distinct`, `variance`, `deviation`, `slope`, `delta`). Each chunk's part is what the step reads of it (its readings, the group keys); the merge is stated by the step: `finish(node, partials, %{input, key, context})`, given every partial in chunk order, runs over the whole input. **A global output's id is its step key over its inputs:** one chunk over every input chunk (`Step.output/3`, `Table.Chunk.combine/3`), named by the step's identity over the parts' keys and the inputs' ids and versions, so the same input gives the same id run after run, and a step after a global step still caches. Rows a global step keeps are **gathered across the chunks** (`Step.gather/5`): each value read back and packed again, so a dictionary is the output's own and codes are remapped across chunks, a cost the step counts.
-- **Reshapes:** `fold` is per row, its part `{:reshape, indexes, added}`: the view's rows at `indexes`, repeats allowed, its carried columns gathered at them by copying slots and its added columns packed from their values (`Table.Chunk.reshape/7`), under the step's `outputs/2`. `stack` gathers across chunks with repeated indexes, one row per series per datum, and adds its columns. With these, **no step transposes**.
+- **Global** (`:global`): `sort`, `stack`, `spectrum`, `cumulative` (§4.13), and `aggregate` and `bin` with an `fn` that has no combining form (`median`, `quantile`, `box`, `distinct`, `variance`, `deviation`, `slope`, `delta`). Each chunk's part is what the step reads of it (its readings, the group keys); the merge is stated by the step: `finish(node, partials, %{input, key, context})`, given every partial in chunk order, runs over the whole input. **A global output's id is its step key over its inputs:** one chunk over every input chunk (`Step.output/3`, `Table.Chunk.combine/3`), named by the step's identity over the parts' keys and the inputs' ids and versions, so the same input gives the same id run after run, and a step after a global step still caches. Rows a global step keeps are **gathered across the chunks** (`Step.gather/5`): each value read back and packed again, so a dictionary is the output's own and codes are remapped across chunks, a cost the step counts.
+- **Reshapes:** `fold` and `time_parts` are per row, each part `{:reshape, indexes, added}`: the view's rows at `indexes`, repeats allowed, its carried columns gathered at them by copying slots and its added columns packed from their values (`Table.Chunk.reshape/7`), under the step's `outputs/2`. `stack` gathers across chunks with repeated indexes, one row per series per datum, and adds its columns. With these, **no step transposes**.
 - **The step key** of a chunk is the step's identity (`step_digest/2`'s, the kernel's digest of its module and its checked node, or of `keyed/1`'s options when the step names them), the context as it resolved for the chunk, and the run of the chunk the view reads when that is not the whole chunk. Keying on raw context would miss on every frame, so the key changes only when the chunk's part could: a cache keys a part by `{Chunk.id/1, Chunk.version/1, step key}`. `Step.parts/4` lists each chunk's view, resolved context and key, computing no part; `Step.chunk/3` computes one and `Step.merge/6` merges them, given the parts' keys and the context; `Step.run/4` is the three.
 - **The chunking never changes a result:** the same rows chunked any way give `Table.equal?/2` results.
 
@@ -314,7 +314,7 @@ a kernel that panics, run in a BEAM of its own, takes that node down with the pa
 
 ## 2. Packages and the registry {#operations-registry}
 
-**A package is a module with `__members__/0`**, the list of its modules that implement a behavior of this file or of any other Macaw behavior (macaw_compose spec/12 §1). Which behavior a member implements is read from its own `@behaviour` declarations, so a package author maintains one list. `Macaw.Data.Operations` is `macaw_data`'s own package: the thirteen table operations of §4 and the sixteen statistics of §5.
+**A package is a module with `__members__/0`**, the list of its modules that implement a behavior of this file or of any other Macaw behavior (macaw_compose spec/12 §1). Which behavior a member implements is read from its own `@behaviour` declarations, so a package author maintains one list. `Macaw.Data.Operations` is `macaw_data`'s own package: the fifteen table operations of §4 and the sixteen statistics of §5.
 
 `Macaw.Data.Operations.registry(packages)` builds the registry, a `%Macaw.Data.Operations.Registry{}`, from an **explicit list** of package modules:
 
@@ -370,7 +370,7 @@ A transform whose node names an aggregate (`fn: "quantile"`) is checked with the
 
 | Fault | Meaning |
 |---|---|
-| `{[i, key], {:reads, kind}}` | the column the option `key` names holds a reading that is not `kind`: `:number`; `:time`, a time or a number read as seconds; `:positive`, a number above zero (a log scale's x); `:comparable`, numbers, or times of any kinds, but not both; `:point`, a number or a point `[x, y]` (§5's `reads/0`) |
+| `{[i, key], {:reads, kind}}` | the column the option `key` names holds a reading that is not `kind`: `:number`; `:time`, a time or a number read as seconds; `:positive`, a number above zero (a log scale's x); `:comparable`, numbers, or times of any kinds, but not both; `:point`, a number or a point `[x, y]` (§5's `reads/0`); `:instant`, a time of any kind and never a number (§4.14) |
 | `{[i, "value"], {:reading, type}}` | `filter`'s value is no value of the field's type (§4.1) |
 | `{[i, "latest"], {:needs, :schema \| :identity}}` | `window`'s `latest` without a schema in the context, or over one that declares no identity (§4.3) |
 | `{[i, "op"], {:context, :now, :time}}` | the context's `now` is not a time or a number |
@@ -428,6 +428,8 @@ Each is a module of `macaw_data`'s package implementing §1.1, ported from visua
 | `aggregate`, `sum` | `field*`, `fn*` (`aggregate` only), `by`, `as` | §4.10 |
 | `spectrum` | `field*`, `time`, `every`, `samples`, `window`, `detrend`, `as` | §4.11 |
 | `density` | `field*`, `by`, `extent`, `n`, `kernel`, `bandwidth`, `as` | §4.12 |
+| `cumulative` | `field*`, `fn`, `order`, `by`, `as` | §4.13 |
+| `time_parts` | `field*`, `parts*`, `time_zone` | §4.14 |
 
 ```test:operations-table-package
 the table operations are macaw_data's transforms, in the table's order, each needing nothing and registered under its name; each one's outputs name the columns its run answers
@@ -794,6 +796,55 @@ for generated readings, kernels and bandwidths, the density integrates to 1 with
 
 ```test:operations-density-chunks
 density is a combine whose bandwidths are bound over the whole input, never a chunk's; for generated rows with and without by, every chunking gives the same bits
+```
+
+### 4.13 cumulative {#operations-cumulative}
+
+`field` (`:field`, required); `fn` (`{:enum, [:sum, :count, :min, :max, :mean]}`, `:sum`); `order` (`:field`, `nil`); `by` (`{:one_of, [:field, {:list, :field}]}`, `nil`); `as` (`:name`, `"cumulative"`). A **running statistic**, for a waterfall or a cumulative distribution (macaw_data#309):
+- **Along an order:** the rows' own order, or with `order` the rows stably sorted by its readings ascending, as `sort` orders them (§4.6), `nil` last.
+- **Each row** holds, under `as`, the statistic `fn` (§5) of every reading of `field` along that order up to and including its own, `nil`s dropped: a row whose reading is `nil` holds the value of the readings before it, and a row before any reading the statistic's empty value (`0` for `sum` and `count`, `nil` for the rest).
+- **`by` starts it again**: at each change of `by`'s value along the order (a list of fields changes when any one does), the statistic starts from no readings. A change, not a group: a value met again after another starts again.
+- **The statistics are §5's**, read through their streaming forms, so the readings each reads are its own (`sum` and `mean` numbers, `min` and `max` numbers or times of any kinds, `count` anything), and a reading of the wrong kind is `{[i, "field"], {:reads, kind}}` (§3.1). **A sum is exact** (§5): the running sum is the exact sum of the readings so far, rounded once at each row, so the last row's value is, to the bit, the statistic of every reading, whatever the chunking. A running `sum` or `mean` past a float's range is the fault `{[i, "field"], :overflow}`, as theirs is.
+
+The output is every row of the input, in the order the statistic ran along, each with its columns and `as` added (a column `as` spells already is replaced).
+
+**Outputs:** the input's columns, then `as` of the statistic's output type (`:number`; the input's type for `min` and `max`). **Class:** global (§1.4): a row's value reads every row before it, in every chunk before its own, and only the whole input shows whether a running sum stays in a float's range. Each chunk's part is its readings, `by`'s values and `order`'s readings; the merge runs the statistic along the order and gathers the rows across the chunks (`Step.gather/5`) with `as` added. The running sum counts each float's exact units as it is added, so a row's value costs one rounding, not a recount of every reading before it.
+
+```test:operations-cumulative-running
+cumulative holds at each row the running sum, count, min, max or mean of the readings so far along the rows' order or along order, nils dropped, starting again at each change of by; every row is kept with its columns; its outputs name its run's columns; a stored function calls it through Ops; a malformed option, a reading of the wrong kind and a sum past a float's range are faults, never a raise
+```
+
+```test:operations-cumulative-exact
+for generated readings and every statistic, with and without order, the last row's value is the aggregate's of every reading to the bit, and every chunking gives the same bits; a running sum is exact where a float fold is not
+```
+
+### 4.14 time_parts {#operations-time-parts}
+
+`field` (`:field`, required); `parts` (`{:list, {:enum, [:year, :quarter, :month, :iso_week, :weekday, :day, :day_of_year, :hour]}, 1, 8}`, required); `time_zone` (`:name`, `"Etc/UTC"`). The **calendar parts** of each reading of `field`, for a calendar heatmap (macaw_data#309), each part a new column of its name, `:number`:
+
+| Part | Is |
+|---|---|
+| `year` | the year |
+| `quarter` | the quarter, `1` to `4` |
+| `month` | the month, `1` to `12` |
+| `iso_week` | the ISO 8601 week, `1` to `53`: the week holding the date's Thursday, numbered in that Thursday's year, so 2021-01-03 is week 53 |
+| `weekday` | the ISO weekday, Monday `1` to Sunday `7` |
+| `day` | the day of the month |
+| `day_of_year` | the day of the year, `1` to `366` |
+| `hour` | the hour, `0` to `23` |
+
+- **Times of every kind are read as instants**, as `Macaw.Data.Source.Order.instant/1` places them (§4.1): a `DateTime` in any zone at its UTC instant, a `NaiveDateTime` its wall clock read as UTC, a `Date` at its midnight. So the parts of one instant are the same whatever kind of time holds it, and a time column, which holds every kind as a `DateTime` from the edge on (01 §1.1), reads as the times it was given.
+- **The parts are the instant's wall clock in `time_zone`:** `"Etc/UTC"` (and `"UTC"`, `"Z"`) by default; a fixed offset `"+HH:MM"` or `"-HH:MM"`, hours `00` to `23` and minutes `00` to `59`; or a zone the host's time-zone database names (`Calendar.get_time_zone_database/0`), each instant shifted into it. A zone none of these reads is the fault `{[i, "time_zone"], {:unknown, :time_zone, zone}}` (§3.1), found before any row is read: Elixir's default database holds UTC alone, so a named zone needs a host that configures one. **No clock is read**: a part is a function of the reading and the zone.
+- A `nil` reading's parts are `nil`, as are an instant's that the host's database cannot shift. A reading that is not a time (a number, a string that is no ISO 8601 time at the edge, a category) is `{[i, "field"], {:reads, :instant}}` (§3.1). A part listed twice is one column.
+
+**Outputs:** the input's columns, then each part's, in `parts`' order (a column a part spells already is replaced). **Class:** per row (§1.4), a reshape: each chunk's rows kept in place, every column carried by copying its slots, and the parts added from the chunk's own readings, so a chunk's part depends on that chunk alone.
+
+```test:operations-time-parts-calendar
+for generated times of every kind (a DateTime in UTC and in another zone, a NaiveDateTime and a Date) and every fixed zone, each part agrees with Calendar's, the ISO week and weekday with :calendar's; the ISO week at the year's edges belongs to the year of its Thursday
+```
+
+```test:operations-time-parts-zone
+time_parts reads the parts in time_zone, UTC by default, a fixed offset, or a zone the host's database names; an unknown zone, a malformed offset and a reading that is no time are faults, never a raise; nil reads nil; it is a per-row reshape keeping every row, column and chunk, a part named twice added once; its outputs name its run's columns; a stored function calls it through Ops
 ```
 
 ## 5. Statistics {#operations-statistics}

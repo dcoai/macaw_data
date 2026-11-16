@@ -178,6 +178,21 @@ defmodule Macaw.Data.Operations.FaultsTest do
         bandwidth: one_of([float(min: 0.1, max: 3.0), value()]),
         as: one_of([list_of(member_of(~w(x y)), length: 2), value()])
       }),
+      optional_map(%{
+        op: constant("cumulative"),
+        field: field(),
+        fn: one_of([member_of(~w(sum count min max mean)), value()]),
+        order: one_of([field(), value()]),
+        by: one_of([field(), value()]),
+        as: one_of([member_of(~w(x y)), value()])
+      }),
+      optional_map(%{
+        op: constant("time_parts"),
+        field: field(),
+        parts:
+          one_of([list_of(member_of(~w(year iso_week weekday hour)), max_length: 3), value()]),
+        time_zone: one_of([member_of(["UTC", "-03:00", "Atlantis/Deep"]), value()])
+      }),
       optional_map(%{op: value(), field: value(), n: value()})
     ])
   end

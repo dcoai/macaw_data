@@ -20,6 +20,8 @@ defmodule Macaw.Data.Operations.Transforms do
   | `aggregate`, `sum` | `field*`, `fn*` (`aggregate` only), `by`, `as` |
   | `spectrum` | `field*`, `time`, `every`, `samples`, `window`, `detrend`, `as` |
   | `density` | `field*`, `by`, `extent`, `n`, `kernel`, `bandwidth`, `as` |
+  | `cumulative` | `field*`, `fn`, `order`, `by`, `as` |
+  | `time_parts` | `field*`, `parts*`, `time_zone` |
   """
 
   alias Macaw.Data.{Table, Window}
@@ -41,7 +43,9 @@ defmodule Macaw.Data.Operations.Transforms do
       __MODULE__.Aggregate,
       __MODULE__.Sum,
       __MODULE__.Spectrum,
-      __MODULE__.Density
+      __MODULE__.Density,
+      __MODULE__.Cumulative,
+      __MODULE__.TimeParts
     ]
   end
 
@@ -137,9 +141,10 @@ defmodule Macaw.Data.Operations.Transforms do
   What a step reads a column's values as (spec/04 §3.1): `:number`; `:time`, a time or a
   number as seconds (`seconds!/3`); `:positive`, a number above zero (a log scale's x);
   `:comparable`, numbers, or times of any kinds, not both; `:point`, a number or a point `[x, y]`;
+  `:instant`, a time of any kind and never a number (`Macaw.Data.Source.Order.instant/1`);
   `:any`, anything.
   """
-  @type reading :: :number | :time | :positive | :comparable | :point | :any
+  @type reading :: :number | :time | :positive | :comparable | :point | :instant | :any
 
   @doc false
   # Whether every reading of the column `name` reads as `kind` (spec/04 §3.1): checked
@@ -159,7 +164,7 @@ defmodule Macaw.Data.Operations.Transforms do
   end
 
   defp typed?(:number, kind) when kind in [:number, :time, :comparable, :point], do: true
-  defp typed?(:time, kind) when kind in [:time, :comparable], do: true
+  defp typed?(:time, kind) when kind in [:time, :comparable, :instant], do: true
   defp typed?(_type, _kind), do: false
 
   @doc false
@@ -192,6 +197,7 @@ defmodule Macaw.Data.Operations.Transforms do
         match?({:ok, _}, iso(Date.from_iso8601(string)))
 
   defp reads?(_other, :time), do: false
+  defp reads?(at, :instant), do: Window.instant?(at)
 
   # Numbers with numbers, times of any kinds with times: the scale `Window.compare/2`
   # orders them on (macaw_data#141).

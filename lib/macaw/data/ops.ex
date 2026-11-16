@@ -171,7 +171,7 @@ defmodule Macaw.Data.Ops do
            ~w(required not_a_node invalid_for unknown transform aggregate needs type reads
               reading context not_a_table number time positive comparable point field name
               integer boolean enum keys list pair one_of duration term power_of_two frame
-              projection text scale identity schema now map)a ++ Table.types(),
+              projection text scale identity schema now map instant time_zone)a ++ Table.types(),
            &{Atom.to_string(&1), &1}
          )
 
