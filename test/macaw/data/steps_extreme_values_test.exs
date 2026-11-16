@@ -61,6 +61,22 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
           fixed_map(%{"field" => constant("x"), "fn" => aggregate}),
           fixed_map(%{"field" => constant("x"), "thresholds" => list_of(amount(), max_length: 3)})
         ]),
+      "density" =>
+        one_of([
+          fixed_map(%{"field" => constant("x"), "n" => integer(2..5)}),
+          fixed_map(%{
+            "field" => constant("x"),
+            "by" => constant("g"),
+            "kernel" => member_of(~w(gaussian epanechnikov)),
+            "n" => integer(2..5)
+          }),
+          fixed_map(%{
+            "field" => constant("x"),
+            "extent" => list_of(amount(), length: 2),
+            "bandwidth" => member_of([5.0e-324, 1.0e-300, 1, 1.0e308, 10 ** 400]),
+            "n" => integer(2..5)
+          })
+        ]),
       "filter" =>
         fixed_map(%{
           "field" => constant("x"),
@@ -155,6 +171,11 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
   @tag verifies: "operations-extreme-values"
   property "bin answers any number column, through its edges and its aggregate" do
     each_answers("bin")
+  end
+
+  @tag verifies: "operations-extreme-values"
+  property "density answers any number column, through its extent and bandwidth" do
+    each_answers("density")
   end
 
   @tag verifies: "operations-extreme-values"

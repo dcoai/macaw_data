@@ -168,6 +168,16 @@ defmodule Macaw.Data.Operations.FaultsTest do
         field: field(),
         time: one_of([constant(nil), field()])
       }),
+      optional_map(%{
+        op: constant("density"),
+        field: field(),
+        by: one_of([field(), value()]),
+        extent: one_of([list_of(value(), length: 2), value()]),
+        n: one_of([integer(2..4), value()]),
+        kernel: one_of([member_of(~w(gaussian epanechnikov)), value()]),
+        bandwidth: one_of([float(min: 0.1, max: 3.0), value()]),
+        as: one_of([list_of(member_of(~w(x y)), length: 2), value()])
+      }),
       optional_map(%{op: value(), field: value(), n: value()})
     ])
   end

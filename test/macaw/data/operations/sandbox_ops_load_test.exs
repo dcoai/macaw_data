@@ -36,7 +36,8 @@ defmodule Macaw.Data.Operations.SandboxOpsLoadTest do
     {"bin", ~S|%{field: "v", fn: "mean"}|},
     {"aggregate", ~S|%{field: "v", fn: "median", by: "k"}|},
     {"sum", ~S|%{field: "v", by: "k"}|},
-    {"spectrum", ~S|%{field: "v", time: "t"}|}
+    {"spectrum", ~S|%{field: "v", time: "t"}|},
+    {"density", ~S|%{field: "v", by: "k"}|}
   ]
 
   defp idle_and_saturated(calls) do

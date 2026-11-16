@@ -19,6 +19,7 @@ defmodule Macaw.Data.Operations.Transforms do
   | `bin` | `field*`, `thresholds`, `as`, `fn` |
   | `aggregate`, `sum` | `field*`, `fn*` (`aggregate` only), `by`, `as` |
   | `spectrum` | `field*`, `time`, `every`, `samples`, `window`, `detrend`, `as` |
+  | `density` | `field*`, `by`, `extent`, `n`, `kernel`, `bandwidth`, `as` |
   """
 
   alias Macaw.Data.{Table, Window}
@@ -39,7 +40,8 @@ defmodule Macaw.Data.Operations.Transforms do
       __MODULE__.Bin,
       __MODULE__.Aggregate,
       __MODULE__.Sum,
-      __MODULE__.Spectrum
+      __MODULE__.Spectrum,
+      __MODULE__.Density
     ]
   end
 

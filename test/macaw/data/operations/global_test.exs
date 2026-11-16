@@ -423,7 +423,8 @@ defmodule Macaw.Data.Operations.GlobalTest do
         %{op: "aggregate", field: "v", fn: "mean", by: "k"},
         %{op: "aggregate", field: "v", fn: "median", by: "k"},
         %{op: "sum", field: "v", by: "k"},
-        %{op: "spectrum", field: "v", time: "t"}
+        %{op: "spectrum", field: "v", time: "t"},
+        %{op: "density", field: "v", by: "k", n: 8}
       ]
 
       assert Enum.sort(Enum.uniq(Enum.map(nodes, & &1.op))) ==
