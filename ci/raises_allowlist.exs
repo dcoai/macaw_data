@@ -544,6 +544,11 @@
     reason: "rows_at/2's twin: raises the faults rows_at/2 answers, as Macaw.Data.Error"
   },
   %{
+    at: {Macaw.Data.Table, :window!, 4},
+    class: :bang,
+    reason: "window/4's twin: raises the faults window/4 answers, as Macaw.Data.Error"
+  },
+  %{
     at: {Macaw.Data.Table, :time_columns!, 1},
     class: :bang,
     reason: "time_columns/1's twin: raises the faults time_columns/1 answers, as Macaw.Data.Error"

@@ -111,6 +111,51 @@ defmodule Macaw.Data.Test.Work do
     end
   end
 
+  @doc """
+  The heap words one run of `fun` allocates, and its result: exact, read from the
+  collections the run is held between. The run's process collects once just before `fun`
+  and once just after it, so the words it allocated are the young heap the last
+  collection starts with, less what the first one left, and across any collection
+  between, the same of each. A binary over 64 bytes is off the heap and costs only its
+  few words of reference. The result's words are counted too: they are what the run
+  built.
+
+  Run as `reductions/2` runs it, in a process of its own, `native:` set alike.
+
+      iex> {words, 500_500} = Macaw.Data.Test.Work.words(fn -> Enum.reduce(1..1000, 0, &+/2) end)
+      iex> words < 100
+      true
+      iex> {words, _} = Macaw.Data.Test.Work.words(fn -> Enum.to_list(1..1000) end)
+      iex> words >= 2000
+      true
+  """
+  @spec words((-> result), keyword()) :: {non_neg_integer(), result} when result: term()
+  def words(fun, opts \\ []) when is_function(fun, 0) do
+    held = fn ->
+      :erlang.garbage_collect()
+      result = fun.()
+      :erlang.garbage_collect()
+      result
+    end
+
+    %{traces: traces, result: result} = run(held, Keyword.get(opts, :native), [])
+    {allocated(traces, nil, 0), result}
+  end
+
+  # The words allocated between the first collection's end and the last one's start: at
+  # each start, the young heap and its fragments, less what the collection before left.
+  defp allocated([], _left, words), do: words
+
+  defp allocated([{:trace, _pid, finish, info} | rest], _left, words)
+       when finish in [:gc_minor_end, :gc_major_end],
+       do: allocated(rest, info[:heap_size], words)
+
+  defp allocated([{:trace, _pid, start, info} | rest], left, words)
+       when start in [:gc_minor_start, :gc_major_start] and is_integer(left),
+       do: allocated(rest, nil, words + info[:heap_size] + info[:mbuf_size] - left)
+
+  defp allocated([_trace | rest], left, words), do: allocated(rest, left, words)
+
   # `fun` run in a process spawned for it alone, with `options`, its collections and its
   # scheduling traced to a collector held suspended (`collector/0`): the reductions it
   # spent, its result, how many times it collected, how many words it allocated — each
@@ -148,8 +193,17 @@ defmodule Macaw.Data.Test.Work do
         receive do: ({:DOWN, ^monitor, :process, ^pid, _reason} -> :ok)
         delivered = :erlang.trace_delivered(pid)
         receive do: ({:trace_delivered, ^pid, ^delivered} -> :ok)
-        {collections, words, dirty} = traced(pid, heap, collected(collector))
-        %{work: work, result: result, collections: collections, words: words, dirty: dirty}
+        traces = collected(collector)
+        {collections, words, dirty} = traced(pid, heap, traces)
+
+        %{
+          work: work,
+          result: result,
+          collections: collections,
+          words: words,
+          dirty: dirty,
+          traces: traces
+        }
 
       {:DOWN, ^monitor, :process, ^pid, reason} ->
         collected(collector)

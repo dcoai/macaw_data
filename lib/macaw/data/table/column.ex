@@ -406,7 +406,10 @@ defmodule Macaw.Data.Table.Column do
     {t.year, t.month, t.day, t.hour, t.minute, t.second, elem(t.microsecond, 0)}
   end
 
-  defp naive(us, p) do
+  @doc false
+  # A naive time of wall-clock microseconds `us` at precision `p`.
+  @spec naive(integer(), 0..6) :: NaiveDateTime.t()
+  def naive(us, p) do
     {year, month, day, hour, minute, second, micro} = fields(us)
 
     %NaiveDateTime{
@@ -423,8 +426,11 @@ defmodule Macaw.Data.Table.Column do
 
   # Built from the fields directly where the date is from year 0: the common case, and
   # the hot one when rows are read.
-  defp datetime(instant, p, {time_zone, zone_abbr, utc_offset, std_offset})
-       when instant + (utc_offset + std_offset) * 1_000_000 >= @year_zero_us do
+  @doc false
+  # A time of UTC microseconds `instant` at precision `p` in a whole zone.
+  @spec datetime(integer(), 0..6, tuple()) :: DateTime.t()
+  def datetime(instant, p, {time_zone, zone_abbr, utc_offset, std_offset})
+      when instant + (utc_offset + std_offset) * 1_000_000 >= @year_zero_us do
     us = instant + (utc_offset + std_offset) * 1_000_000
     days = Integer.floor_div(us, @day_us)
     in_day = us - days * @day_us
@@ -447,7 +453,7 @@ defmodule Macaw.Data.Table.Column do
     }
   end
 
-  defp datetime(instant, p, {time_zone, zone_abbr, utc_offset, std_offset}) do
+  def datetime(instant, p, {time_zone, zone_abbr, utc_offset, std_offset}) do
     {year, month, day, hour, minute, second, micro} =
       fields(instant + (utc_offset + std_offset) * 1_000_000)
 
@@ -467,12 +473,15 @@ defmodule Macaw.Data.Table.Column do
     }
   end
 
-  defp date(days) when days >= -@epoch_days do
+  @doc false
+  # A date of `days` since 1970-01-01.
+  @spec date(integer()) :: Date.t()
+  def date(days) when days >= -@epoch_days do
     {year, month, day} = :calendar.gregorian_days_to_date(@epoch_days + days)
     %Date{year: year, month: month, day: day, calendar: Calendar.ISO}
   end
 
-  defp date(days), do: Date.add(~D[1970-01-01], days)
+  def date(days), do: Date.add(~D[1970-01-01], days)
 
   # -- text and categories ----------------------------------------------------------------
 

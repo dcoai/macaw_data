@@ -172,6 +172,47 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
     end
   end
 
+  # A column's packed readers (#318): any name and any range of any term. `window/4`
+  # answers its pieces or the range's faults; the others, which take no range, answer a
+  # value for any name, `nil` for one the table does not have.
+  @tag verifies: "data-errors-readers"
+  property "Table.window/4 answers any range as pieces or faults, the other packed readers any name" do
+    table =
+      Table.new!([
+        {"t", :number, [1, nil, 3.5]},
+        {"s", :text, ["a", nil, "b"]},
+        {"x", :term, [:a, {:b}, nil]}
+      ])
+
+    check all(
+            name <- one_of([member_of(["t", "s", "x"]), leaf()]),
+            first <- one_of([integer(-2..5), leaf()]),
+            count <- one_of([integer(-2..5), leaf()])
+          ) do
+      with {:ok, pieces} <-
+             answers(fn -> Table.window(table, name, first, count) end, fn ->
+               Table.window!(table, name, first, count)
+             end) do
+        assert pieces == nil == (Table.column(table, name) == nil)
+      end
+
+      case Table.column(table, name) do
+        nil ->
+          assert Table.packed(table, name) == nil
+          assert Table.fold_column(table, name, [], &[&1 | &2]) == nil
+          assert Table.count_valid(table, name) == nil
+          assert Table.extent(table, name) == nil
+
+        column ->
+          assert [_ | _] = Table.packed(table, name)
+          assert Table.fold_column(table, name, [], &[&1 | &2]) == Enum.reverse(column)
+          assert Table.count_valid(table, name) == Enum.count(column, &(&1 != nil))
+          extent = Table.extent(table, name)
+          assert extent == nil or is_tuple(extent)
+      end
+    end
+  end
+
   # A tensor of rank 1 to 3: rank 3 is refused.
   defp tensor do
     bind(integer(1..3), fn rank ->
@@ -828,7 +869,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   @tag verifies: "data-errors-readers"
   test "every reader spec/00 §5 names exports its ! twin at its arity" do
     readers = named_readers()
-    assert length(readers) == 36
+    assert length(readers) == 37
 
     for {module, name, arity} <- readers do
       assert Code.ensure_loaded?(module), inspect(module)

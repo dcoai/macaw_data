@@ -363,7 +363,7 @@ compaction happens when a delta reaches a quarter of its base, keeps the id, the
 - **`Table.Chunk.instants(chunk, name, first, count)`** answers the run's instants in order, `Source.Order.instant/1` of each value (integer Unix microseconds on one scale, a `NaiveDateTime` by its wall clock, a `Date` at its midnight, §2.3), `nil` where one is missing. A packed form's buffer is read as it lies, no time made; the general form, value by value.
 - **`Table.Chunk.time_kind(chunk, name, first, count)`** answers the kind of time the run holds from its storage form alone, nothing decoded. A chunk's column is one form, so a run's kind is its chunk's: UTC and zoned storage are `DateTime`, whose instants order alike; naive storage is `NaiveDateTime`; date storage is `Date`; the general form, which holds times of more than one kind, is `:mixed`. A column with no value present packs as `DateTime` (§1.1) and is that. A column the chunk does not hold, or one not `:time`, is `nil`.
 
-`Derived.Columns.time_kind/2` answers it of a whole table ([02 §2.2](02-derived.md#derived-input-windows)). The storage forms themselves stay internal: these readers are the contract, so a layout can change under them.
+`Derived.Columns.time_kind/2` answers it of a whole table ([02 §2.2](02-derived.md#derived-input-windows)). These readers answer from the storage forms, whose layout §1.1.6 makes public: the packed readers there hand the buffers themselves to a consumer that matches them.
 
 ```test:table-time-kind
 each storage form gives its kind per chunk run, UTC and zoned DateTime, naive NaiveDateTime, date Date, a chunk of two kinds mixed, a run its chunk's kind whatever its bounds, a column not held or not of times nil; a column with no value is DateTime and a chunk with none takes no part in a table's kind; the kind is read without decoding a value (no Column.values/2, Order.instant/1 or Table.column/2 call) at a cost of chunks, not rows; Chunk.instants/4 reads a run's instants, every kind on one scale
@@ -371,6 +371,54 @@ each storage form gives its kind per chunk run, UTC and zoned DateTime, naive Na
 
 ```test:table-read-cost
 for generated columns of every packed form, with gaps and without, a column's values, slices and gathers read back as reading bit by bit does, and a run of a chunk gathers as its slice does; an all-valid float column reads at most two reductions a row and a constant, expanding no bitmap
+```
+
+#### 1.1.6 Packed columns {#sources-table-packed}
+
+**A column is read where it lies** (macaw_data#317, #318). `column/2` decodes every chunk into a list of terms, which costs a term and a list cell a value on every read. The packed readers read the chunks' own buffers instead, so data stays columnar and uncopied from a source to a consumer's pixels. Each takes a column by name and answers `nil` for a name the table does not have, as `column/2` does. A chunk with a delta or a cold base is materialized first, as `column/2` reads it (§1.1.4).
+
+- **`packed(table, name)`** answers one *piece* per chunk the table reads, in order. A piece is `{encoding, offset, count}`: the chunk's own encoding of the column (the table below), whose buffers are the chunk's binaries, never copied, and the run the table reads, the slots `offset` to `offset + count - 1` of every buffer, as Arrow reads an array's offset and length.
+- **`window(table, name, first, count)`** answers rows `first` to `first + count - 1` as pieces, `{:ok, pieces}`, a run past the end cut there as `slice/3` cuts it, and `{:ok, nil}` for a name the table does not have. **Every buffer is a sub-binary of its chunk's**, cut with `binary_part/3`, so it shares the chunk's bytes. A bitmap can only be cut at a byte, so a piece is cut at the slot that starts the byte its first row's bit lies in: every buffer from that slot, and the piece's offset, 0 to 7, says where the run starts in all of them alike. No bit is shifted and no bitmap is built. A text column's data, a category's dictionary, a union's children, a zoned column's zones and a color column's terms are kept whole, since offsets and codes point into them. A list form's piece is its list from the same slot. A `first` or a `count` that is no non-negative integer is `{[:first], {:type, :non_neg_integer}}` or `{[:count], {:type, :non_neg_integer}}`, both at once ([00 §5](00-overview.md#data-errors)). `window!/4` answers the pieces alone or raises them.
+- **`fold_column(table, name, acc, fun)`** calls `fun.(value, acc)` over the column's values in row order, `nil` where one is missing. Each value is read from its buffers by binary pattern matching, and it is the one `column/2` reads at its row. No list is built: beyond the values' own terms, it allocates a constant number of words a chunk, never a word a row. An integer in int64 is an immediate term and costs none. A float is two words on the heap wherever it is read. For a name the table does not have it answers `nil` and never calls `fun`.
+- **`extent(table, name)`** is `{least, greatest}` of the present values, each the first of its equals in row order. A `:number` column is compared by number and a `:time` column by instant (`Source.Order.instant/1`), the values as `column/2` reads them. A `:point` column answers the corners of its points' box, `{{least x, least y}, {greatest x, greatest y}}`. An int64, float64, time or date buffer is scanned as it lies, and only the two values answered are decoded. A column with no value present, or one of another type, is `nil`.
+- **`count_valid(table, name)`** is how many values are present. It counts the validity bits a byte at a time, the end bytes masked. A form that keeps no bitmap (a union, a list) is read value by value.
+
+**The encoding table.** It is stable within 0.x: a consumer such as macaw_frame matches binaries against it, and a change to it is a breaking change. Every buffer is little-endian. Every bitmap is least-significant-bit first (value i is bit (i rem 8) of byte (i div 8), padding bits 0), a set bit meaning present. A missing value's slot holds zeros and takes no bytes of a text column's data. A slot of one of these buffers is its width: 8 bytes for int64, float64 and microseconds, 4 for int32 codes, offsets and days, 1 for a union's type ids and a precision byte, 1 bit for a bitmap.
+
+| Encoding | Type | Buffers, in order | Value i, where present | Missing |
+|---|---|---|---|---|
+| `{:int64, data, validity}` | `:number` | `data`: int64 per slot | `data[i]` | validity bit 0 |
+| `{:float64, data, validity}` | `:number` | `data`: float64 per slot | `data[i]` | validity bit 0 |
+| `{:integral, data, validity, integral}` | `:number` | `data`: float64 per slot; `integral`: a bitmap, set where the value was an integer | `trunc(data[i])` where integral, else `data[i]` | validity bit 0 |
+| `{:union, types, offsets, {ints, ints_validity}, floats}` | `:number` | `types`: int8 per slot, 0 int64, 1 float64; `offsets`: int32 per slot into that child; `ints`: int64 per child slot and its bitmap; `floats`: float64 per child slot | the child's slot at `offsets[i]` | an int64 slot whose child bit is 0: a union has no bitmap of its own |
+| `{:utc, us, validity, precision}` | `:time` | `us`: int64 microseconds since the Unix epoch, UTC; `precision`: an integer 0..6 for every value, or a binary of one byte a slot | the `DateTime` in `Etc/UTC` at its precision | validity bit 0 |
+| `{:zoned, us, validity, precision, zones, codes}` | `:time` | `us` and `precision` as `:utc`; `codes`: int32 per slot into `zones`, a tuple of `{time_zone, zone_abbr, utc_offset, std_offset}` in first-appearance order | the instant `us[i]` in zone `elem(zones, codes[i])` | validity bit 0, code 0 |
+| `{:naive, us, validity, precision}` | `:time` | `us`: int64 wall-clock microseconds since 1970-01-01 00:00:00; `precision` as `:utc` | the `NaiveDateTime` | validity bit 0 |
+| `{:date, days, validity}` | `:time` | `days`: int32 days since 1970-01-01 | the `Date` | validity bit 0 |
+| `{:text, offsets, data, validity}` | `:text` | `offsets`: n + 1 int32 offsets into `data`, absolute, so a cut keeps them; `data`: the strings' bytes, valid UTF-8 | `data` from `offsets[i]` to `offsets[i + 1]` | validity bit 0, an empty run |
+| `{:binary, offsets, data, validity}` | `:text` | as `:text`, a string not valid UTF-8 among them | as `:text` | as `:text` |
+| `{:dictionary, codes, validity, {offsets, data}, booleans}` | `:category` | `codes`: int32 per slot into the dictionary, a `:text` column's offsets and data of the distinct strings in first-appearance order; `booleans`: `nil`, or `{kinds, values}`, two bitmaps, set where the slot holds a boolean and where that boolean is `true` | where `kinds` is set, the boolean `values` spells; else the dictionary's string at `codes[i]` | validity bit 0 |
+| `{:bool, values, validity}` | `:category` | `values`: a bitmap, set for `true` | the boolean | validity bit 0 |
+| `{:point, xs, ys, validity}` | `:point` | `xs`, `ys`: two `:number` encodings above, the x and the y coordinates, each its own form; `validity`: the points' own bitmap | `{x, y}`, each coordinate as its encoding reads it at slot i | validity bit 0, missing in both coordinates |
+| `{:terms, codes, validity, terms}` | `:color` | `codes`: int32 per slot into `terms`, a tuple of the distinct color terms in first-appearance order | `elem(terms, codes[i])`, the very term given | validity bit 0, code 0 |
+| `{:list, values}` | any | `values`: the list of values, a category's atom as its string | `Enum.at(values, i)` | `nil` |
+
+A form is a chunk's, so one column may be int64 in one piece and float64 in the next, and a dictionary, a zoned column's zones and a color column's terms are each a piece's own.
+
+```test:table-packed-read
+for generated tables of every type and form with gaps, several chunks, views cut inside them and a chunk with a delta or a cold base, fold_column/4 reads column/2's values in order, every piece of packed/2 and window/4 folds to its run of them, window/4 to the slice of column/2 with each offset 0 to 7, count_valid/2 counts the present values and extent/2 is the first least and greatest; a name the table does not have is nil to every reader, a range that is no pair of non-negative integers its faults at once, and a run past the end is cut there
+```
+
+```test:table-packed-share
+packed/2 is each chunk's own encoding, and every buffer of a window over two chunks of every form is a sub-binary of its chunk's, its :binary.referenced_byte_size/1 the parent's, the offset where the run starts in its first byte
+```
+
+```test:table-packed-encodings
+every encoding of the table, int64, float64, integral, union, the list past int64, UTC at a uniform and a mixed precision, zoned, naive, date, text, binary, a dictionary with and without booleans, bool, point and terms, lies in its buffers byte for byte as the table says
+```
+
+```test:table-packed-cost
+fold_column/4 over 100,000 int64 values allocates under 2,000 words, its words growing with the chunks and not the rows, over float64 values two words a value more, each float's own, and under 4 reductions a value (7 with gaps), where column/2 allocates words a row; extent/2 over int64 and count_valid/2 allocate under 2,000 and 1,000 words, count_valid/2 under 20,000 reductions
 ```
 
 ### 1.2 The schema {#sources-schema}

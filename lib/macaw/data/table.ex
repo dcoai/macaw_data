@@ -11,8 +11,9 @@ defmodule Macaw.Data.Table do
   | `:time` | `DateTime`s, `NaiveDateTime`s or `Date`s, one kind a column | all UTC, `timestamp[us, UTC]`; other zones, UTC microseconds and a dictionary of whole zones (`macaw.zoned`); naive, `timestamp[us]`; dates, `date32`; the precision kept; kinds mixed, a list |
   | `:text` | any value | strings, utf8: int32 offsets and one data buffer (Arrow binary when one is not valid UTF-8); anything else, a list |
   | `:category` | any value, an atom held as its string | strings and atoms, one dictionary of strings, any booleans beside it in side bitmaps; booleans alone, a bitmap; mixed types, a list |
-  | `:color` | color terms (`Macaw.Data.Schema.color?/1`) | a list |
-  | `:point`, `:term` | any value; a point is `{longitude, latitude}` | a list |
+  | `:color` | color terms (`Macaw.Data.Schema.color?/1`) | an int32 code a value into the distinct terms |
+  | `:point` | `{x, y}` pairs of numbers | two number columns, the x and the y, each in its number form; a coordinate beyond int64, a list |
+  | `:term` | any value | a list |
 
   **Packing never changes a value:** every column reads back values `==` to those given,
   but that a category's atom reads back as its string, in every form. **A missing value is `nil`,** in
@@ -30,6 +31,11 @@ defmodule Macaw.Data.Table do
   opaque, and `==` on the struct is not a table's equality. The kernel's digest
   (`Macaw.Layers.Document.digest/1`) of a term holding a table follows `equal?/2` too:
   a table's canonical term (`Macaw.Layers.Digest`) is its contents'.
+
+  **A column is read where it lies** (spec/01 §1.1.6): `packed/2` and `window/4` hand over
+  its chunks' own buffers, whose layout the encoding table there fixes within 0.x, and
+  `fold_column/4`, `extent/2` and `count_valid/2` read them by matching, building no list.
+  `column/2` decodes every value into a list.
 
   **The packed columns live off the process heap.** A binary over 64 bytes is
   reference-counted, so a garbage collection never copies it: a table costs its process a
@@ -86,6 +92,20 @@ defmodule Macaw.Data.Table do
   A chunk the table reads, with the run of its rows it reads: the first, and how many.
   """
   @type view :: {Chunk.t(), non_neg_integer(), pos_integer()}
+
+  @typedoc """
+  A column's encoding in one chunk (spec/01 §1.1.6): a tuple tagged by its form, its
+  buffers the chunk's own binaries, laid out as the encoding table there says, stable
+  within 0.x.
+  """
+  @type encoding :: tuple()
+
+  @typedoc """
+  A run of a column in one chunk, as `packed/2` and `window/4` answer it: `{encoding,
+  offset, count}`, the run the slots `offset` to `offset + count - 1` of every one of the
+  encoding's buffers, as Arrow reads an array's offset and length.
+  """
+  @type piece :: {encoding(), non_neg_integer(), pos_integer()}
 
   @typedoc "A table: equal to another by its contents (`equal?/2`), never by `==`."
   @opaque t :: %__MODULE__{
@@ -481,6 +501,162 @@ defmodule Macaw.Data.Table do
       end)
 
   def column(%__MODULE__{}, _name), do: nil
+
+  # -- packed columns (spec/01 §1.1.6) ----------------------------------------------------
+
+  @doc """
+  Column `name` as its chunks hold it, nothing decoded and nothing copied (spec/01 §1.1.6):
+  one `t:piece/0` per chunk the table reads, in order, each the chunk's own encoding of the
+  column with the run of its slots the table reads. `nil` for a name the table does not
+  have, as `column/2` answers. A chunk with a delta or a cold base is read as `column/2`
+  reads it, materialized first (spec/01 §1.1.4).
+
+      iex> table = Macaw.Data.Table.new!([{"v", :number, [1.5, nil, 3.0]}])
+      iex> [{{:float64, data, validity}, 0, 3}] = Macaw.Data.Table.packed(table, "v")
+      iex> {data, validity}
+      {<<1.5::float-little-64, 0::64, 3.0::float-little-64>>, <<0b101>>}
+      iex> Macaw.Data.Table.packed(table, "nope")
+      nil
+  """
+  @spec packed(t(), name()) :: [piece()] | nil
+  def packed(%__MODULE__{size: nil} = table, name), do: table |> warm() |> packed(name)
+
+  def packed(%__MODULE__{types: types, chunks: chunks}, name) when is_map_key(types, name),
+    do: for({chunk, first, count} <- chunks, do: {Chunk.packed(chunk, name), first, count})
+
+  def packed(%__MODULE__{}, _name), do: nil
+
+  @doc """
+  Column `name`'s rows `first` to `first + count - 1` as `t:piece/0`s (spec/01 §1.1.6), a
+  run past the end cut at the end as `slice/3` cuts it: `{:ok, pieces}`, `{:ok, nil}` for
+  a name the table does not have. Every buffer is a sub-binary of its chunk's, sharing its
+  bytes, never a copy.
+
+  A bitmap can only be cut at a byte, so every buffer of a piece is cut at the slot that
+  starts the byte the run's first bit lies in, and the piece's offset, 0 to 7, says where
+  the run starts in all of them alike; no bit is shifted. A text column's data, a
+  dictionary, a union's children, a zoned column's zones and a color column's terms are
+  kept whole, since offsets and codes point into them. A list form's piece is its list
+  from the same slot.
+
+  A `first` or `count` that is no non-negative integer is `{[:first], {:type,
+  :non_neg_integer}}` or `{[:count], …}`, both at once (spec/00 §5). `window!/4` answers
+  the pieces alone or raises.
+
+      iex> table = Macaw.Data.Table.new!([{"v", :number, Enum.to_list(1..20)}])
+      iex> {:ok, [{{:int64, data, _validity}, 2, 3}]} = Macaw.Data.Table.window(table, "v", 10, 3)
+      iex> for <<v::signed-little-64 <- data>>, do: v
+      [9, 10, 11, 12, 13]
+      iex> Macaw.Data.Table.window(table, "v", -1, :all)
+      {:error, [{[:first], {:type, :non_neg_integer}}, {[:count], {:type, :non_neg_integer}}]}
+  """
+  @spec window(t(), name(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, [piece()] | nil} | {:error, [{list(), term()}, ...]}
+  def window(%__MODULE__{} = table, name, first, count) do
+    faults =
+      for {key, v} <- [first: first, count: count],
+          not (is_integer(v) and v >= 0),
+          do: {[key], {:type, :non_neg_integer}}
+
+    cond do
+      faults != [] -> {:error, faults}
+      not is_map_key(table.types, name) -> {:ok, nil}
+      true -> {:ok, windowed(slice(table, first, count), name)}
+    end
+  end
+
+  defp windowed(%__MODULE__{chunks: chunks}, name) do
+    for {chunk, first, count} <- chunks do
+      offset = rem(first, 8)
+      start = first - offset
+      {Column.Read.window(Chunk.packed(chunk, name), start, offset + count), offset, count}
+    end
+  end
+
+  @doc "As `window/4`, the pieces alone, raising `Macaw.Data.Error` with the faults."
+  @spec window!(t(), name(), non_neg_integer(), non_neg_integer()) :: [piece()] | nil
+  def window!(table, name, first, count) do
+    case window(table, name, first, count) do
+      {:ok, pieces} -> pieces
+      {:error, faults} -> raise Macaw.Data.Error, reason: faults, what: "not a row range"
+    end
+  end
+
+  @doc """
+  `fun.(value, acc)` over column `name`'s values in row order, from `acc`, `nil` where a
+  value is missing (spec/01 §1.1.6): each value read from its chunk's buffers by matching
+  them, the one `column/2` reads at its row, and no list built. `nil` for a name the table
+  does not have, `fun` never called.
+
+      iex> table = Macaw.Data.Table.new!([{"v", :number, [1.5, nil, 3.0]}])
+      iex> Macaw.Data.Table.fold_column(table, "v", 0.0, fn v, sum -> sum + (v || 0.0) end)
+      4.5
+  """
+  @spec fold_column(t(), name(), acc, (term(), acc -> acc)) :: acc | nil when acc: term()
+  def fold_column(%__MODULE__{} = table, name, acc, fun) when is_function(fun, 2) do
+    case packed(table, name) do
+      nil ->
+        nil
+
+      pieces ->
+        Enum.reduce(pieces, acc, fn {column, offset, count}, acc ->
+          Column.Read.fold(column, offset, count, acc, fun)
+        end)
+    end
+  end
+
+  @doc """
+  The least and the greatest of column `name`'s present values, `{least, greatest}`, each
+  the first of its equals in row order (spec/01 §1.1.6): by number for a `:number` column,
+  by instant (`Macaw.Data.Source.Order.instant/1`) for a `:time` column, the values as
+  `column/2` reads them, and for a `:point` column the corners of the points' box,
+  `{{least x, least y}, {greatest x, greatest y}}`. Read from the buffers, decoding only
+  the two values answered where the form allows. `nil` for a column with no value present,
+  one of another type, or a name the table does not have.
+
+      iex> table = Macaw.Data.Table.new!([{"v", :number, [3, nil, -1, 7]}])
+      iex> Macaw.Data.Table.extent(table, "v")
+      {-1, 7}
+  """
+  @spec extent(t(), name()) :: {term(), term()} | nil
+  def extent(%__MODULE__{types: types} = table, name) do
+    type = Map.get(types, name)
+
+    if type in [:number, :time, :point] do
+      table
+      |> packed(name)
+      |> Enum.reduce(nil, fn {column, offset, count}, held ->
+        Column.Read.combine(type, held, Column.Read.extent(type, column, offset, count))
+      end)
+      |> extent_values(type)
+    end
+  end
+
+  defp extent_values(nil, _type), do: nil
+  defp extent_values(box, :point), do: box
+  defp extent_values({{_, least}, {_, greatest}}, _type), do: {least, greatest}
+
+  @doc """
+  How many of column `name`'s values are present, not `nil` (spec/01 §1.1.6): its
+  validity bits counted a byte at a time, or a form that keeps none read. `nil` for a name
+  the table does not have.
+
+      iex> table = Macaw.Data.Table.new!([{"v", :text, ["a", nil, "c"]}])
+      iex> Macaw.Data.Table.count_valid(table, "v")
+      2
+  """
+  @spec count_valid(t(), name()) :: non_neg_integer() | nil
+  def count_valid(%__MODULE__{} = table, name) do
+    case packed(table, name) do
+      nil ->
+        nil
+
+      pieces ->
+        Enum.reduce(pieces, 0, fn {column, offset, count}, n ->
+          n + Column.Read.count_valid(column, offset, count)
+        end)
+    end
+  end
 
   @doc """
   The rows of a table or of any source: `{:ok, rows}`, or `source/1`'s `{:error, faults}`

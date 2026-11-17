@@ -110,6 +110,36 @@ defmodule Macaw.Data.Table.Bitmap do
   def at(bitmap, i), do: :binary.at(bitmap, div(i, 8)) >>> rem(i, 8) &&& 1
 
   @doc false
+  # How many of bits `first` to `first + n - 1` are set: the bytes they lie in counted a
+  # byte at a time from a table of each byte's count, the end bytes masked. Nothing is
+  # built but the count.
+  @spec count(binary(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  def count(_bitmap, _first, 0), do: 0
+
+  def count(bitmap, first, n) do
+    from = first >>> 3
+    to = (first + n - 1) >>> 3
+    shift = first &&& 7
+
+    if from == to do
+      popcount(:binary.at(bitmap, from) >>> shift &&& (1 <<< n) - 1)
+    else
+      tail = first + n - (to <<< 3)
+
+      popcount(:binary.at(bitmap, from) >>> shift) +
+        bytes_ones(binary_part(bitmap, from + 1, to - from - 1), 0) +
+        popcount(:binary.at(bitmap, to) &&& (1 <<< tail) - 1)
+    end
+  end
+
+  @ones List.to_tuple(for b <- 0..255, do: Enum.sum(for i <- 0..7, do: b >>> i &&& 1))
+
+  defp popcount(byte), do: elem(@ones, byte)
+
+  defp bytes_ones(<<b, rest::binary>>, k), do: bytes_ones(rest, k + elem(@ones, b))
+  defp bytes_ones(<<>>, k), do: k
+
+  @doc false
   # Bits `first` to `first + n - 1` as a bitmap of their own, from bit 0, its padding 0:
   # the bytes they lie in read as one little-endian integer, shifted down and masked.
   @spec slice(binary(), non_neg_integer(), non_neg_integer()) :: binary()
