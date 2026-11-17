@@ -113,6 +113,21 @@ defmodule Macaw.Data.Table.Column.Concat do
   # Every piece's strings in one dictionary, first appearance first, and each piece's codes
   # moved to their strings' places; a slot that holds no string keeps code 0.
   defp merged(pieces, dictionaries) do
+    {moves, dictionary} = dictionary_moves(dictionaries)
+
+    codes =
+      for {{{:dictionary, codes, validity, _dictionary, booleans}, n}, moved} <-
+            Enum.zip(pieces, moves),
+          do: moved_codes(codes, holds(validity, booleans, n), moved)
+
+    {IO.iodata_to_binary(codes), dictionary}
+  end
+
+  @doc false
+  # Dictionaries merged into one of every string, in first-appearance order, and for each
+  # dictionary a tuple of its codes' places in it (`Column.Gather`).
+  @spec dictionary_moves([{binary(), binary()}]) :: {[tuple()], {binary(), binary()}}
+  def dictionary_moves(dictionaries) do
     {places, strings, _next} =
       dictionaries
       |> Enum.flat_map(&strings/1)
@@ -124,11 +139,9 @@ defmodule Macaw.Data.Table.Column.Concat do
 
     strings = Enum.reverse(strings)
 
-    codes =
-      for {{:dictionary, codes, validity, dictionary, booleans}, n} <- pieces do
-        moved = dictionary |> strings() |> Enum.map(&Map.fetch!(places, &1)) |> List.to_tuple()
-        moved_codes(codes, holds(validity, booleans, n), moved)
-      end
+    moves =
+      for dictionary <- dictionaries,
+          do: dictionary |> strings() |> Enum.map(&Map.fetch!(places, &1)) |> List.to_tuple()
 
     {offsets, _at} =
       Enum.map_reduce(strings, 0, fn s, at ->
@@ -136,8 +149,7 @@ defmodule Macaw.Data.Table.Column.Concat do
         {<<at::signed-little-32>>, at}
       end)
 
-    {IO.iodata_to_binary(codes),
-     {IO.iodata_to_binary([<<0::32>> | offsets]), IO.iodata_to_binary(strings)}}
+    {moves, {IO.iodata_to_binary([<<0::32>> | offsets]), IO.iodata_to_binary(strings)}}
   end
 
   defp strings({offsets, data}) do

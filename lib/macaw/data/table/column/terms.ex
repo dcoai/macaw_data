@@ -99,24 +99,32 @@ defmodule Macaw.Data.Table.Column.Terms do
          {:terms, IO.iodata_to_binary(for {{_, c, _, _}, _n} <- pieces, do: c), validity, terms}}
 
       _several ->
-        {places, all, _next} =
-          for {{:terms, _, _, terms}, _n} <- pieces,
-              term <- Tuple.to_list(terms),
-              reduce: {%{}, [], 0} do
-            {places, all, next} when is_map_key(places, term) -> {places, all, next}
-            {places, all, next} -> {Map.put(places, term, next), [term | all], next + 1}
-          end
+        {moves, terms} = moves(for {{:terms, _, _, terms}, _n} <- pieces, do: terms)
 
         codes =
-          for {{:terms, codes, v, terms}, n} <- pieces do
-            moved =
-              terms |> Tuple.to_list() |> Enum.map(&Map.fetch!(places, &1)) |> List.to_tuple()
+          for {{{:terms, codes, v, _terms}, n}, moved} <- Enum.zip(pieces, moves),
+              do: moved(codes, Bitmap.bits(v, n), moved, <<>>)
 
-            moved(codes, Bitmap.bits(v, n), moved, <<>>)
-          end
-
-        {:ok, {:terms, IO.iodata_to_binary(codes), validity, List.to_tuple(:lists.reverse(all))}}
+        {:ok, {:terms, IO.iodata_to_binary(codes), validity, terms}}
     end
+  end
+
+  @doc false
+  # Tuples of terms merged into one of every term, in first-appearance order, and for each
+  # a tuple of its codes' places in it (`Column.Gather`).
+  @spec moves([tuple()]) :: {[tuple()], tuple()}
+  def moves(tuples) do
+    {places, all, _next} =
+      for terms <- tuples, term <- Tuple.to_list(terms), reduce: {%{}, [], 0} do
+        {places, all, next} when is_map_key(places, term) -> {places, all, next}
+        {places, all, next} -> {Map.put(places, term, next), [term | all], next + 1}
+      end
+
+    moves =
+      for terms <- tuples,
+          do: terms |> Tuple.to_list() |> Enum.map(&Map.fetch!(places, &1)) |> List.to_tuple()
+
+    {moves, List.to_tuple(:lists.reverse(all))}
   end
 
   defp moved(<<c::little-32, codes::binary>>, [1 | bits], moved, acc),

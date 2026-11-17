@@ -1014,6 +1014,15 @@ defmodule Macaw.Data.Table.Column do
   # -- gathering --------------------------------------------------------------------------
 
   @doc false
+  # Rows picked across views, `{view, row}` in output order, from `sources`, a tuple of
+  # each view's storage as read, whole, and its first slot and count, as one column of
+  # their form, nothing decoded (`Macaw.Data.Table.Column.Gather`); `:general` for views
+  # of different forms or the list form, which a caller reads value by value.
+  @spec gather_across(tuple(), [{non_neg_integer(), non_neg_integer()}]) ::
+          {:ok, t()} | :general
+  defdelegate gather_across(sources, picks), to: Macaw.Data.Table.Column.Gather, as: :across
+
+  @doc false
   # The values at `indexes` (ascending or not, repeats allowed), as a column of the same
   # form: each buffer's slots copied by runs of consecutive indexes, each bitmap's bits
   # read and packed again. A dictionary, a union's children and a zoned column's zones

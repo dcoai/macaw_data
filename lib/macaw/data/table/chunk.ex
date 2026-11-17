@@ -148,8 +148,109 @@ defmodule Macaw.Data.Table.Chunk do
   """
   @spec combine([t()], term(), columns()) :: {:ok, t()} | {:error, [{list(), term()}, ...]}
   def combine(inputs, step_key, columns) when is_list(inputs) do
-    id = {:combined, Digest.term({step_key, Enum.map(inputs, &{&1.id, version(&1)})})}
-    output(id, inputs, step_key, columns)
+    output(combined_id(inputs, step_key), inputs, step_key, columns)
+  end
+
+  defp combined_id(inputs, step_key),
+    do: {:combined, Digest.term({step_key, Enum.map(inputs, &{&1.id, version(&1)})})}
+
+  @doc """
+  A global step's output chunk of rows gathered across `views` (spec/04 §1.4,
+  macaw_data#326), named as `combine/3` names one over the views' chunks: `picks` are
+  `{view, row}` in output order, the view its place in `views` and the row counted from
+  its first, repeats allowed. Its columns are `header` (`{name, type}`), each packed from
+  its values in `added` (a map from name to them, in output order) or else gathered from
+  the views' storage of that name by copying its slots, nothing decoded: a run of picks
+  lying end to end in one view copied as one slice, a text's bytes and offsets, a
+  dictionary's codes moved into one dictionary of every view's strings. A column the views
+  hold in different forms, or as a list of values, is read value by value and packed.
+  `{:error, faults}` as `combine/3` reports an added column's.
+  """
+  @spec gather_views(
+          [{t(), non_neg_integer(), non_neg_integer()}],
+          [{non_neg_integer(), non_neg_integer()}],
+          [{term(), atom()}],
+          map(),
+          term()
+        ) :: {:ok, t()} | {:error, [{list(), term()}, ...]}
+  def gather_views(views, picks, header, added, step_key) when is_list(views) do
+    inputs = for {chunk, _first, _count} <- views, do: chunk
+    size = length(picks)
+    sources = List.to_tuple(views)
+
+    {packed, faults} =
+      Enum.reduce(header, {%{}, []}, fn {name, type}, {packed, faults} ->
+        case added do
+          %{^name => values} when is_list(values) and length(values) == size ->
+            case Column.piece(type, values, name, 0) do
+              {:ok, col} -> {Map.put(packed, name, col), faults}
+              {:error, column_faults} -> {packed, column_faults ++ faults}
+            end
+
+          %{^name => _values} ->
+            {packed, [{[name], {:length, size}} | faults]}
+
+          _gathered ->
+            {Map.put(packed, name, gathered(sources, picks, name, type)), faults}
+        end
+      end)
+
+    case faults do
+      [] -> {:ok, built(combined_id(inputs, step_key), inputs, step_key, header, packed, size)}
+      _ -> {:error, Enum.sort(faults)}
+    end
+  end
+
+  # Column `name` at the picks: its storage's slots copied where every view holds it in
+  # one packed form under `type`, else its values read and packed.
+  defp gathered(sources, picks, name, type) do
+    typed? =
+      sources
+      |> Tuple.to_list()
+      |> Enum.all?(fn {chunk, _first, _count} ->
+        List.keyfind(chunk.header, name, 0) == {name, type}
+      end)
+
+    storage =
+      if typed? and picks != [] do
+        sources
+        |> Tuple.to_list()
+        |> Enum.map(fn {chunk, first, count} -> {packed(chunk, name), first, count} end)
+        |> List.to_tuple()
+        |> Column.gather_across(picks)
+      else
+        :general
+      end
+
+    case storage do
+      {:ok, col} ->
+        col
+
+      :general ->
+        read =
+          sources
+          |> Tuple.to_list()
+          |> Enum.map(fn {chunk, first, count} ->
+            chunk |> values(name, first, count) |> List.to_tuple()
+          end)
+          |> List.to_tuple()
+
+        values = Enum.map(picks, fn {v, i} -> elem(elem(read, v), i) end)
+        {:ok, col} = Column.piece(type, values, name, 0)
+        col
+    end
+  end
+
+  defp built(id, inputs, step_key, header, packed, size) do
+    %__MODULE__{
+      size: size,
+      columns: packed,
+      id: id,
+      digest: nil,
+      derivation: Digest.term({Enum.map(inputs, &version/1), step_key}),
+      base_rows: size,
+      header: header
+    }
   end
 
   defp output(id, inputs, step_key, columns) do
@@ -178,19 +279,8 @@ defmodule Macaw.Data.Table.Chunk do
 
     case faults do
       [] ->
-        derivation = Digest.term({Enum.map(inputs, &version/1), step_key})
         header = for {name, type, _values} <- columns, do: {name, type}
-
-        {:ok,
-         %__MODULE__{
-           size: size,
-           columns: packed,
-           id: id,
-           digest: nil,
-           derivation: derivation,
-           base_rows: size,
-           header: header
-         }}
+        {:ok, built(id, inputs, step_key, header, packed, size)}
 
       _ ->
         {:error, Enum.sort(faults)}

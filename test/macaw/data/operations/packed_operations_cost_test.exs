@@ -146,14 +146,16 @@ defmodule Macaw.Data.Operations.PackedOperationsCostTest do
   # Words over 100,000 int64 rows, measured 2026-11-17, against before: `sum` by a
   # dictionary column 1,519,813 (1,933,391), its group's state and map a row; `bin`
   # 6,845,281 (7,562,686), its partial a reading and a row each, which its inverse update
-  # reads, and its `values` column every reading; `cumulative` along the rows 4,036,854
-  # (9,849,871), its running column a row and `Step.gather/5`'s copy of the input;
+  # reads, and its `values` column every reading; `cumulative` along the rows 2,530,756
+  # (4,036,854 while `Step.gather/5` decoded the input to repack it, 9,849,871 before
+  # #319), its running column a row, its picks and the column packed from them, measured
+  # 2026-11-17 (#326);
   # `density` 320,842,805 (321,278,395), a kernel's float and the exact sum's update for
   # each reading at each of its 100 points.
   @row_words %{
     "sum by k" => 17 * @n,
     "bin" => 72 * @n,
-    "cumulative" => 45 * @n,
+    "cumulative" => 26 * @n,
     "density" => 3_250 * @n
   }
 
@@ -171,6 +173,41 @@ defmodule Macaw.Data.Operations.PackedOperationsCostTest do
     for {label, bound} <- @row_words do
       {words, _reductions, _out} = cost(Map.fetch!(nodes, label), table)
       assert words <= bound, "#{label}: #{words} words"
+    end
+  end
+
+  # -- a global step's gather -------------------------------------------------------------
+
+  # Words for `Step.gather/5` of half of 100,000 int64 rows, picks given, its output
+  # included, measured 2026-11-17 (#326): the first half 4,406, each chunk's first half
+  # 4,134, every other row 5,173 and every other row reversed 5,173, about 400 a chunk;
+  # before, every value decoded and packed again, 658,204 whatever the picks.
+  @gather_per_chunk 600
+
+  @tag verifies: "operations-step-gather-buffers"
+  test "gathering half of 100,000 int64 rows allocates words a chunk, not a row" do
+    table = Table.new!([{"v", :number, Enum.to_list(1..@n)}])
+    sizes = for {_chunk, _first, count} <- Table.chunks(table), do: count
+    assert length(sizes) == @chunks
+
+    all =
+      for {count, v} <- Enum.with_index(sizes), i <- 0..(count - 1), do: {v, i}
+
+    every = Enum.take_every(all, 2)
+
+    halves =
+      for {count, v} <- Enum.with_index(sizes), i <- 0..(div(count, 2) - 1), do: {v, i}
+
+    for {label, picks} <- [
+          first: Enum.take(all, div(@n, 2)),
+          halves: halves,
+          every_other: every,
+          reversed: Enum.reverse(every)
+        ] do
+      gather = fn -> Step.gather(table, picks, [{"v", :number}], %{}, :gather) end
+      {words, out} = Work.words(gather, native: :elixir)
+      assert words <= @gather_per_chunk * @chunks, "#{label}: #{words} words"
+      assert Table.column(out, "v") == Enum.map(picks, fn {v, i} -> v * 8192 + i + 1 end)
     end
   end
 

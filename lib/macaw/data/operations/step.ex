@@ -328,9 +328,13 @@ defmodule Macaw.Data.Operations.Step do
   `{view, row}` in output order, the view its place in `Table.chunks(input)`, repeats
   allowed. The output's columns are `columns` (`{name, type}`), each a column of `added`
   (a map from name to its values, in output order) or else the input's column of that
-  name, read once a view; one chunk named by `key` over the inputs (`output/3`). Every
-  value is read back and packed again, so a dictionary is the output's own: codes are
-  remapped across chunks.
+  name, repacked from its buffers, never decoded (macaw_data#326): a run of picks lying end
+  to end in one view is a slice of its buffers, a scattered pick's slots and validity bits
+  are copied as bytes, a text's bytes and offsets are copied and re-based, and a
+  dictionary's codes are moved into one dictionary of every view's strings. A column the
+  views hold in different forms, or as a list of values, is read value by value. One chunk
+  named by `key` over the inputs, as `output/3` names it
+  (`Macaw.Data.Table.Chunk.gather_views/5`).
   """
   @spec gather(
           Table.t(),
@@ -341,28 +345,9 @@ defmodule Macaw.Data.Operations.Step do
         ) ::
           Table.t()
   def gather(%Table{} = input, picks, columns, added, key) do
-    views = input |> Table.chunks() |> List.to_tuple()
-
-    values =
-      for {name, type} <- columns do
-        case added do
-          %{^name => given} ->
-            {name, type, given}
-
-          _ ->
-            read =
-              views
-              |> Tuple.to_list()
-              |> Enum.map(fn {chunk, first, count} ->
-                chunk |> Chunk.values(name, first, count) |> List.to_tuple()
-              end)
-              |> List.to_tuple()
-
-            {name, type, Enum.map(picks, fn {v, i} -> elem(elem(read, v), i) end)}
-        end
-      end
-
-    output(input, key, values)
+    {:ok, chunk} = Chunk.gather_views(Table.chunks(input), picks, columns, added, key)
+    {:ok, table} = Table.from_chunks(columns, [chunk])
+    table
   end
 
   @doc """
