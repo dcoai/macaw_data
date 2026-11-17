@@ -1281,6 +1281,7 @@ the ceiling clamps a budget, reads a nil one at the ceiling and takes a page's l
 - **One turn:** `tick(monitor, now: ms, at: instant)`, `now` the owner's monotonic milliseconds that polls, retries and staleness count on, `at` every request's `now`, answers `{:ok, monitor}` or its faults (`{[:now], {:type, :integer}}`, `{[:at], {:type, :datetime}}`, an unknown key) with nothing done. Every source, in name order, is described if it is not and its retry is due; every pool of it is asked its request, refused without a call when its schema cannot answer it (`{:down, {:request, faults}}`, `Window.check/2`); subscribed where the source pushes; fetched when it holds nothing, its request moved, its push asks a refetch (§4.1, §4.3) or, pulled, every `every:` milliseconds; its buffered pushes drained into its holding at once; its chunks before the window dropped (`Push.trim/2`); and finished for each reader when the holding or a reader's request changed, an unchanged pool keeping every delivery as it was.
 - **The holding is a `Source.Push`** (§4): a fetch is handed to it as a snapshot by its position, a pushed schema is cached without asking, a delivery of an unknown version asks the source once, and an unresolvable one is the pool's error, never applied.
 - **Errors and staleness are states,** never raises. `status/1` answers each reader's `:loading`, `:live`, `:stale` or `{:down, reason}`: its source's describe error, a subscribe or fetch error, a snapshot its holding could not take, or a finishing's faults (`{:finish, faults}`), the last deliveries kept meanwhile. A describe, subscribe or fetch that fails is tried again after `every:`, doubled at each failure in a row up to `backoff_max:`. A reader live and unanswered past `stale_after:` is `:stale`, and live again on the next answer. `errors/1` is each pool's last error that left it live, `held/1` each holding, `cache/1` every version a delivery names.
+- **Sent, it is shared again by `share/1`** (macaw_data#323). A message copies a term's structure once for each place it occurs, sharing only its binaries, so a monitor sent with N readers of one pool carries a copy of each chunk's structure for its holding, its answers and every reader's delivery (macaw_live's turn answers one so, macaw_live#21). `share(monitor)` answers a value `==` to it in which every table equal to another in the monitor is one term, its chunks with it, and every equal delivery one term too: its words grow with its readers only by their own entries. Tables are matched by their chunks' identity (`Chunk.id/1`, `Chunk.version/1`) and the run each reads, and confirmed by `==`; nothing is decoded, and the work is bounded by the pools, their readers and the chunks.
 
 ```test:monitor-pull
 a pull source is described and fetched at the first tick and polled at its interval, described once; the monitor finishes what the source does not and does not reduce again what it reduced; every request's now is tick's at
@@ -1300,6 +1301,10 @@ a source that cannot describe is down, retried with backoff, and recovers; a fai
 
 ```test:monitor-faults
 new/3, tick/2, ask/2, budget/2, put_source/3 and put_reader/3 answer their faults, every one at once, the twins raising them in words; a request the schema cannot answer is not asked, the pool down until one that holds is set
+```
+
+```test:monitor-share
+a monitor sent to another process with eight readers of one pool, shared by share/1, is == to the monitor sent, its words growing with its readers only by their own entries where the copy grew by each chunk's structure a reader; equal deliveries are one term and the holding's chunks the deliveries' own; a reader reduced to its own budget keeps its own table
 ```
 
 ```test:monitor-cost

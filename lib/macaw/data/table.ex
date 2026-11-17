@@ -1144,6 +1144,38 @@ defmodule Macaw.Data.Table do
 
   # -- identity ---------------------------------------------------------------------------
 
+  @doc false
+  # The table with each chunk, and then the table itself, the very term `seen` holds for
+  # one `==` to it, found by its identity (`Chunk.id/1`, `Chunk.version/1`, its size and
+  # the run the table reads) and confirmed by `==`, which compares the buffers' bytes and
+  # decodes nothing: so the terms equal tables share after a message copied them apart are
+  # one term again (`Macaw.Data.Monitor.share/1`, macaw_data#323). A term found first is
+  # put in `seen` for the next. Work in chunks, never in rows. The identity it found the
+  # table by is answered with it.
+  @spec shared(t(), map()) :: {t(), term(), map()}
+  def shared(%__MODULE__{chunks: views} = table, seen) when is_map(seen) do
+    {views, seen} =
+      Enum.map_reduce(views, seen, fn {chunk, first, count}, seen ->
+        key = {:chunk, Chunk.id(chunk), Chunk.version(chunk), chunk.size}
+        {chunk, seen} = one(key, chunk, seen)
+        {{chunk, first, count}, seen}
+      end)
+
+    table = %{table | chunks: views}
+    ids = for {c, f, n} <- views, do: {Chunk.id(c), Chunk.version(c), f, n}
+    key = {:table, table.size, ids}
+    {table, seen} = one(key, table, seen)
+    {table, key, seen}
+  end
+
+  defp one(key, term, seen) do
+    case seen do
+      %{^key => held} when held == term -> {held, seen}
+      %{^key => _other} -> {term, seen}
+      _ -> {term, Map.put(seen, key, term)}
+    end
+  end
+
   @doc """
   Whether two tables have the same contents (spec/01 §1.1.2): the same names in order, each
   of the same type, and each column's values in order, compared strictly, as the digest

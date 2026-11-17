@@ -998,6 +998,72 @@ defmodule Macaw.Data.Monitor do
         do: {name, held}
   end
 
+  @doc """
+  The monitor with its tables shared again after a message copied it (spec/01 §6.3,
+  macaw_data#323): a value `==` to `monitor`, in which every table a pool holds (its
+  holding, its finished answer, the answer it finished from and each reader's delivery)
+  that is equal to another in the monitor is one term, its chunks too, and so is every
+  equal delivery. A message copies a term's structure once for each place it occurs, so a
+  monitor sent with N readers of one pool carries N copies of each chunk's structure; the
+  receiver calls `share/1` and holds one. Tables are matched by their chunks' identity
+  (`Macaw.Data.Table.Chunk.id/1` and `version/1`) and the run each reads, and confirmed by
+  `==`; nothing is decoded, and the work is bounded by the pools, their readers and the
+  chunks.
+  """
+  @spec share(t()) :: t()
+  def share(%__MODULE__{pools: pools} = monitor) do
+    {pools, _seen} =
+      Enum.map_reduce(pools, %{}, fn {key, pool}, seen ->
+        {pool, seen} = shared_pool(pool, seen)
+        {{key, pool}, seen}
+      end)
+
+    %{monitor | pools: Map.new(pools)}
+  end
+
+  defp shared_pool(pool, seen) do
+    {push, seen} = shared_push(pool.push, seen)
+    {finished, seen} = shared_finished(pool.finished, seen)
+    {shared, seen} = shared_delivery(pool.shared, seen)
+
+    {out, seen} =
+      Enum.map_reduce(pool.out, seen, fn {name, delivery}, seen ->
+        {delivery, seen} = shared_delivery(delivery, seen)
+        {{name, delivery}, seen}
+      end)
+
+    {%{pool | push: push, finished: finished, shared: shared, out: Map.new(out)}, seen}
+  end
+
+  defp shared_push(%Push{held: held} = push, seen) do
+    {held, seen} = shared_delivery(held, seen)
+    {%{push | held: held}, seen}
+  end
+
+  defp shared_push(push, seen), do: {push, seen}
+
+  defp shared_finished({held, request, schema, readers}, seen) do
+    {held, seen} = shared_delivery(held, seen)
+    {{held, request, schema, readers}, seen}
+  end
+
+  defp shared_finished(finished, seen), do: {finished, seen}
+
+  # A delivery with its table shared, then the delivery itself, one term for each equal one.
+  defp shared_delivery(%Delivery{rows: %Macaw.Data.Table{} = rows} = delivery, seen) do
+    {rows, identity, seen} = Macaw.Data.Table.shared(rows, seen)
+    delivery = %{delivery | rows: rows}
+    key = {:delivery, identity, :erlang.phash2(%{delivery | rows: nil})}
+
+    case seen do
+      %{^key => held} when held == delivery -> {held, seen}
+      %{^key => _other} -> {delivery, seen}
+      _ -> {delivery, Map.put(seen, key, delivery)}
+    end
+  end
+
+  defp shared_delivery(delivery, seen), do: {delivery, seen}
+
   @doc "The schema cache, holding every version the deliveries name, by source name."
   @spec cache(t()) :: Cache.t()
   def cache(%__MODULE__{cache: cache}), do: cache
