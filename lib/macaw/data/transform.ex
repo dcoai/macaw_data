@@ -117,7 +117,16 @@ defmodule Macaw.Data.Transform do
   """
   @callback update(node_map(), term(), map(), term()) :: {:ok, term()} | :recompute
 
+  @doc """
+  The faults between the node's options that no one option's type shows (spec/04 §3.1):
+  `aggregate`'s `fields`, `fn` and `as` of unequal lengths, say. Given the node checked,
+  each option holding its type, and answering `[{key, reason}]`, `[]` when they agree;
+  `Macaw.Data.Operations.validate/3` answers them with every other fault.
+  """
+  @callback check(node_map()) :: [{String.t(), term()}]
+
   @optional_callbacks keyed: 1,
+                      check: 1,
                       update: 4,
                       reduces: 0,
                       prepare: 3,

@@ -25,7 +25,12 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
          default: 10,
          doc: "a bin count, or the inner thresholds"
        }},
-      {"as", %Option{type: :name, default: "count", doc: "the bin value's column"}},
+      {"as",
+       %Option{
+         type: {:one_of, [:name, {:list, :name}]},
+         default: "count",
+         doc: "the bin value's column; a statistic of several numbers' columns, as a list"
+       }},
       {"fn",
        %Option{
          type: :aggregate,
@@ -39,9 +44,49 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
   def needs, do: []
 
   @impl true
-  def outputs(%{"as" => as} = node, _columns) do
-    value_type = if node["fn"], do: node["fn"].output(:number, %{}), else: :number
-    [{"x0", :number}, {"x1", :number}, {"y0", :number}, {as, value_type}, {"values", :term}]
+  def outputs(node, _columns) do
+    value_columns =
+      case spread(node) do
+        nil ->
+          value_type = if node["fn"], do: node["fn"].output(:number, %{}), else: :number
+          [{node["as"], value_type}]
+
+        names ->
+          for name <- names, do: {name, :number}
+      end
+
+    [{"x0", :number}, {"x1", :number}, {"y0", :number}] ++ value_columns ++ [{"values", :term}]
+  end
+
+  # A statistic of several numbers (`box`) writes one float column a number, named by `as`
+  # as a list, or by its own names when `as` is the default; `nil` for one value.
+  defp spread(%{"fn" => nil}), do: nil
+
+  defp spread(%{"fn" => aggregate, "as" => as}) do
+    case Macaw.Data.Aggregate.columns(aggregate) do
+      nil -> nil
+      columns -> if is_list(as), do: as, else: columns
+    end
+  end
+
+  # `as` holds the value's columns: one name for one value, a list of one name a number
+  # for a statistic of several (spec/04 §3.1, §4.9).
+  @impl true
+  def check(%{"fn" => aggregate, "as" => as}) do
+    columns = aggregate && Macaw.Data.Aggregate.columns(aggregate)
+
+    cond do
+      columns == nil and is_list(as) ->
+        [{"as", {:type, :name}}]
+
+      columns != nil and
+          ((is_list(as) and length(as) != length(columns)) or
+             (not is_list(as) and as not in ["count", :count])) ->
+        [{"as", {:type, {:list, :name, length(columns), length(columns)}}}]
+
+      true ->
+        []
+    end
   end
 
   @impl true
@@ -201,21 +246,36 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
     columns = outputs(node, Operations.columns(input))
     bin_values = Enum.map(bins, &elem(&1, 2))
 
-    values = [
-      Enum.map(bins, &elem(&1, 0)),
-      Enum.map(bins, &elem(&1, 1)),
-      Enum.map(bins, fn _ -> 0 end),
-      bin_values,
-      Enum.map(bins, &elem(&1, 3))
-    ]
-
     # A bin's aggregate value no column holds is the step's fault (spec/04 §3.1).
-    case Enum.find(bin_values, &match?({:error, _}, &1)) do
-      nil ->
-        Step.output(input, key, Enum.zip_with(columns, values, fn {n, t}, v -> {n, t, v} end))
+    with nil <- Enum.find(bin_values, &match?({:error, _}, &1)),
+         {:ok, value_columns} <- value_columns(node, bin_values) do
+      values =
+        [
+          Enum.map(bins, &elem(&1, 0)),
+          Enum.map(bins, &elem(&1, 1)),
+          Enum.map(bins, fn _ -> 0 end)
+        ] ++ value_columns ++ [Enum.map(bins, &elem(&1, 3))]
 
-      {:error, reason} ->
-        {:error, {"fn", reason}}
+      Step.output(input, key, Enum.zip_with(columns, values, fn {n, t}, v -> {n, t, v} end))
+    else
+      {:error, reason} -> {:error, {"fn", reason}}
+    end
+  end
+
+  # The bins' values as one column, or a statistic of several numbers' as one packed float
+  # column a number.
+  defp value_columns(node, bin_values) do
+    case spread(node) do
+      nil ->
+        {:ok, [bin_values]}
+
+      names ->
+        Enum.reduce_while(0..(length(names) - 1), {:ok, []}, fn i, {:ok, columns} ->
+          case Transforms.floats(Enum.map(bin_values, &(&1 && elem(&1, i)))) do
+            {:ok, column} -> {:cont, {:ok, columns ++ [column]}}
+            fault -> {:halt, fault}
+          end
+        end)
     end
   end
 
@@ -288,9 +348,10 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
   defp bin_value(%{"fn" => aggregate} = node) do
     options = options(node, aggregate)
 
-    case Aggregate.group_class(aggregate) do
-      :combine -> fn state, _values -> aggregate.finish(state, options) end
-      :global -> fn nil, values -> aggregate.reduce(values, options) end
+    case {Aggregate.group_class(aggregate), Macaw.Data.Aggregate.columns(aggregate)} do
+      {:combine, _columns} -> fn state, _values -> aggregate.finish(state, options) end
+      {:global, nil} -> fn nil, values -> aggregate.reduce(values, options) end
+      {:global, _columns} -> fn nil, values -> aggregate.summary(values, options) end
     end
   end
 

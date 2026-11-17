@@ -176,6 +176,54 @@ defmodule Macaw.Data.Operations.PackedOperationsCostTest do
     end
   end
 
+  # -- the second-cut statistics (macaw_data#336, #337) ----------------------------------
+
+  # Words over 100,000 rows in 13 chunks, measured 2026-11-17 (#337), with reductions:
+  # `bucket` of a UTC column 247,776 (664,740), its starts a packed buffer a chunk and its
+  # other columns copied by their slots, no time decoded; `aggregate` `box` by a dictionary
+  # column 2,786,843 (1,794,808), each group's readings a cell a reading, grouped by the
+  # dictionary's codes, then sorted, its five columns a float a group (5,905,330 and
+  # 4,171,456 while a global grouping's part was every row's key and reading as lists);
+  # the four aggregates of a candle by the bucket 2,251,358 (4,812,360), each group's
+  # state stepped along its run of rows, the bucket read by its slots (17,378,069 while
+  # the bucket was decoded a row and every row updated its group's map).
+  @second_cut_words %{
+    "bucket" => 3 * @n,
+    "box by k" => 30 * @n,
+    "candle" => 25 * @n
+  }
+
+  defp stamped do
+    start = DateTime.to_unix(~U[2026-01-01 00:00:00Z], :microsecond)
+
+    Table.new!([
+      {"t", :time, for(i <- 1..@n, do: DateTime.from_unix!(start + i * 7_000_000, :microsecond))},
+      {"v", :number, Enum.to_list(1..@n)},
+      {"k", :category, keys()}
+    ])
+  end
+
+  @tag verifies: "operations-step-reads-in-place"
+  test "bucket writes its starts packed, and box and a candle allocate their own terms" do
+    table = stamped()
+    assert length(Table.chunks(table)) == @chunks
+    bucketed = Operations.apply!(@registry, [%{op: "bucket", field: "t", every: "1h"}], table)
+
+    nodes = %{
+      "bucket" => {%{op: "bucket", field: "t", every: "1h"}, table},
+      "box by k" => {%{op: "aggregate", field: "v", fn: "box", by: "k"}, table},
+      "candle" =>
+        {%{op: "aggregate", field: "v", fn: ~w(first max min last), by: "bucket"}, bucketed}
+    }
+
+    for {label, bound} <- @second_cut_words do
+      {node, input} = Map.fetch!(nodes, label)
+      {words, _reductions, out} = cost(node, input)
+      assert words <= bound, "#{label}: #{words} words"
+      assert %Table{} = out
+    end
+  end
+
   # -- a global step's gather -------------------------------------------------------------
 
   # Words for `Step.gather/5` of half of 100,000 int64 rows, picks given, its output

@@ -355,7 +355,7 @@ defmodule Macaw.Data.Operations.Step do
   over every chunk of `input`, named by `key` over the inputs' ids and versions
   (`Macaw.Data.Table.Chunk.combine/3`), nothing hashed.
   """
-  @spec output(Table.t(), term(), [{Table.name(), Table.type(), [term()]}]) :: Table.t()
+  @spec output(Table.t(), term(), Chunk.columns()) :: Table.t()
   def output(%Table{} = input, key, columns) do
     inputs = for {chunk, _first, _count} <- Table.chunks(input), do: chunk
     header = for {name, type, _values} <- columns, do: {name, type}

@@ -778,29 +778,84 @@ defmodule Macaw.Data.Operations.Aggregates do
     def keeps_unit?, do: true
 
     @impl true
+    def columns, do: ["q1", "median", "q3", "low", "high"]
+
+    @impl true
     def reduce([], _options), do: nil
 
-    def reduce(values, %{"whisker" => whisker}) do
-      sorted = Aggregates.sorted(name(), values)
-
-      case Enum.map([0.25, 0.5, 0.75], &Quantile.at(sorted, &1)) do
-        [q1, median, q3] when is_number(q1) and is_number(median) and is_number(q3) ->
-          reach = reach(q1, q3, whisker)
-          fences = {Checked.subtract(q1, reach), Checked.add(q3, reach)}
-          within = sorted |> Tuple.to_list() |> Enum.filter(&within?(&1, fences))
-
+    def reduce(values, options) do
+      case summarized(values, options) do
+        {{q1, median, q3, low, high}, fences} ->
           %{
             q1: q1,
             median: median,
             q3: q3,
-            low: List.first(within),
-            high: List.last(within),
+            low: low,
+            high: high,
             outliers: Enum.reject(values, &within?(&1, fences))
           }
+
+        fault ->
+          fault
+      end
+    end
+
+    @doc """
+    The summary a step writes as five float columns (spec/04 §4.10): `{q1, median, q3,
+    low, high}`, `low` and `high` `nil` when no reading is within the fences; `nil` of no
+    readings; `{:error, :overflow}` for a quartile past a float's range.
+    """
+    @impl true
+    def summary([], _options), do: nil
+
+    def summary(values, options) do
+      case summarized(values, options) do
+        {:error, _reason} = fault -> fault
+        {summary, _fences} -> summary
+      end
+    end
+
+    @doc """
+    The fences of the readings, `{below, above}`, each `:overflow` when it is past a
+    float's range and so bounds none; `nil` of no readings; `{:error, :overflow}` for a
+    quartile past the range. `outliers` keeps the rows whose reading lies beyond them.
+    """
+    @spec fences([number()], map()) ::
+            {number() | :overflow, number() | :overflow} | nil | {:error, :overflow}
+    def fences([], _options), do: nil
+
+    def fences(values, %{"whisker" => whisker}) do
+      with {:ok, _sorted, [q1, _median, q3]} <- quartiles(values),
+           do: fenced(q1, q3, whisker)
+    end
+
+    @doc "Whether a reading lies beyond the fences `fences/2` answers."
+    @spec outlier?(number(), {number() | :overflow, number() | :overflow}) :: boolean()
+    def outlier?(value, fences), do: not within?(value, fences)
+
+    defp summarized(values, %{"whisker" => whisker}) do
+      with {:ok, sorted, [q1, median, q3]} <- quartiles(values) do
+        fences = fenced(q1, q3, whisker)
+        within = sorted |> Tuple.to_list() |> Enum.filter(&within?(&1, fences))
+        {{q1, median, q3, List.first(within), List.last(within)}, fences}
+      end
+    end
+
+    defp quartiles(values) do
+      sorted = Aggregates.sorted(name(), values)
+
+      case Enum.map([0.25, 0.5, 0.75], &Quantile.at(sorted, &1)) do
+        [q1, median, q3] when is_number(q1) and is_number(median) and is_number(q3) ->
+          {:ok, sorted, [q1, median, q3]}
 
         quartiles ->
           Enum.find(quartiles, &(not is_number(&1)))
       end
+    end
+
+    defp fenced(q1, q3, whisker) do
+      reach = reach(q1, q3, whisker)
+      {Checked.subtract(q1, reach), Checked.add(q3, reach)}
     end
 
     # `whisker · (q3 − q1)`, or `:overflow` past a float's range. An IQR past the range

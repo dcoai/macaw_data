@@ -154,6 +154,43 @@ defmodule Macaw.Data.Table.Column do
     end
   end
 
+  @doc false
+  # A column a step adds, of `size` rows (spec/04 §1.4): its values packed as `piece/4`
+  # packs them, or a column the step wrote packed itself, kept as it is: an int64 or
+  # float64 column of a number, a UTC column of a time, each of `size` slots with its
+  # validity. Any other, or another count, is `{[name], {:length, size}}`.
+  @spec written(atom(), [term()] | t(), term(), non_neg_integer()) ::
+          {:ok, t()} | {:error, [{list(), term()}, ...]}
+  def written(type, values, name, size) when is_list(values) do
+    if length(values) == size,
+      do: piece(type, values, name, 0),
+      else: {:error, [{[name], {:length, size}}]}
+  end
+
+  def written(type, column, name, size) do
+    if written_rows(type, column) == size,
+      do: {:ok, column},
+      else: {:error, [{[name], {:length, size}}]}
+  end
+
+  @doc false
+  # The rows of a column a step wrote packed (`written/4`), `nil` for any other form.
+  @spec written_rows(atom(), term()) :: non_neg_integer() | nil
+  def written_rows(:number, {form, data, validity}) when form in [:int64, :float64],
+    do: slots(data, validity)
+
+  def written_rows(:time, {:utc, us, validity, precision}) when precision in 0..6,
+    do: slots(us, validity)
+
+  def written_rows(_type, _column), do: nil
+
+  defp slots(data, validity) when is_binary(data) and is_binary(validity) do
+    n = div(byte_size(data), 8)
+    if rem(byte_size(data), 8) == 0 and byte_size(validity) == div(n + 7, 8), do: n
+  end
+
+  defp slots(_data, _validity), do: nil
+
   # The column, or each value of it that is not data, by its path.
   defp data(col, values, name, at) do
     case for(

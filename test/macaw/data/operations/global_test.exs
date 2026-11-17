@@ -405,10 +405,12 @@ defmodule Macaw.Data.Operations.GlobalTest do
               "w" => i,
               "k" => "k#{rem(i, 3)}",
               "s" => "s",
-              "d" => DateTime.add(~U[2026-01-01 00:00:00Z], i, :hour)
+              "d" => DateTime.add(~U[2026-01-01 00:00:00Z], i, :hour),
+              "m" => %{"a" => i, "b" => "k#{rem(i, 3)}"},
+              "l" => [i, i + 1]
             }
 
-      header = @header ++ [{"d", :time}]
+      header = @header ++ [{"d", :time}, {"m", :term}, {"l", :term}]
 
       table =
         Table.new!(for({name, type} <- header, do: {name, type, Enum.map(rows, & &1[name])}),
@@ -435,7 +437,14 @@ defmodule Macaw.Data.Operations.GlobalTest do
         %{op: "spectrum", field: "v", time: "t"},
         %{op: "density", field: "v", by: "k", n: 8},
         %{op: "cumulative", field: "v", by: "k", order: "t"},
-        %{op: "time_parts", field: "d", parts: [:day, :hour]}
+        %{op: "time_parts", field: "d", parts: [:day, :hour, :week], week_start: :sunday},
+        %{op: "aggregate", field: "v", fn: ["first", "max", "min", "last"], by: "k"},
+        %{op: "aggregate", field: "v", fn: "box", by: "k"},
+        %{op: "cumulative", field: "v", before: "b"},
+        %{op: "outliers", field: "v", by: "k"},
+        %{op: "unpack", field: "m", keys: ["a", "b"], types: [:number, :category]},
+        %{op: "explode", field: "l", type: :number},
+        %{op: "bucket", field: "d", every: "1d"}
       ]
 
       assert Enum.sort(Enum.uniq(Enum.map(nodes, & &1.op))) ==

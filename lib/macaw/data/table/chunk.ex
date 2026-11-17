@@ -57,8 +57,12 @@ defmodule Macaw.Data.Table.Chunk do
             fetch: (-> %{term() => Column.t()}) | nil
           }
 
-  @typedoc "A step output's columns: `{name, type, values}`, as `Macaw.Data.Table.new/2` takes."
-  @type columns :: [{term(), atom(), [term()]}]
+  @typedoc """
+  A step output's columns: `{name, type, values}`, as `Macaw.Data.Table.new/2` takes, or
+  `{name, type, column}` for a column the step wrote packed: an int64 or float64 number
+  column, a UTC time column (spec/04 §1.4).
+  """
+  @type columns :: [{term(), atom(), [term()] | tuple()}]
 
   @doc """
   The number of rows the chunk holds, as read through its delta (spec/01 §1.1.4); `nil`
@@ -181,14 +185,11 @@ defmodule Macaw.Data.Table.Chunk do
     {packed, faults} =
       Enum.reduce(header, {%{}, []}, fn {name, type}, {packed, faults} ->
         case added do
-          %{^name => values} when is_list(values) and length(values) == size ->
-            case Column.piece(type, values, name, 0) do
+          %{^name => values} ->
+            case Column.written(type, values, name, size) do
               {:ok, col} -> {Map.put(packed, name, col), faults}
               {:error, column_faults} -> {packed, column_faults ++ faults}
             end
-
-          %{^name => _values} ->
-            {packed, [{[name], {:length, size}} | faults]}
 
           _gathered ->
             {Map.put(packed, name, gathered(sources, picks, name, type)), faults}
@@ -257,24 +258,16 @@ defmodule Macaw.Data.Table.Chunk do
     size =
       case columns do
         [{_, _, values} | _] when is_list(values) -> length(values)
+        [{_, type, column} | _] -> Column.written_rows(type, column) || 0
         _ -> 0
       end
 
-    faults =
-      for {name, _type, values} <- columns,
-          not is_list(values) or length(values) != size,
-          do: {[name], {:length, size}}
-
     {packed, faults} =
-      Enum.reduce(columns, {%{}, faults}, fn
-        {name, type, values}, {packed, faults} when is_list(values) and length(values) == size ->
-          case Column.piece(type, values, name, 0) do
-            {:ok, col} -> {Map.put(packed, name, col), faults}
-            {:error, column_faults} -> {packed, column_faults ++ faults}
-          end
-
-        _column, acc ->
-          acc
+      Enum.reduce(columns, {%{}, []}, fn {name, type, values}, {packed, faults} ->
+        case Column.written(type, values, name, size) do
+          {:ok, col} -> {Map.put(packed, name, col), faults}
+          {:error, column_faults} -> {packed, column_faults ++ faults}
+        end
       end)
 
     case faults do
@@ -725,7 +718,7 @@ defmodule Macaw.Data.Table.Chunk do
       Map.new(header, fn {name, type} ->
         case added do
           %{^name => values} ->
-            {:ok, col} = Column.piece(type, values, name, 0)
+            {:ok, col} = Column.written(type, values, name, size)
             {name, col}
 
           _ ->

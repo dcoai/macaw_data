@@ -76,7 +76,36 @@ defmodule Macaw.Data.Aggregate do
   """
   @callback reads() :: :number | :comparable | :point | :any
 
-  @optional_callbacks init: 1, step: 3, finish: 2, merge: 3, retract: 3, reads: 0
+  @doc """
+  A statistic of several numbers (spec/04 §5, `box`): the default names of the columns a
+  step writes its value into, one float column each, in place of one column of a term.
+  """
+  @callback columns() :: [String.t()]
+
+  @doc """
+  With `columns/0`: the readings' value as a tuple of one number (or `nil`) per column, in
+  their order; `nil` of no readings; or `{:error, reason}` as `reduce/2`'s.
+  """
+  @callback summary([term()], options()) :: tuple() | nil | {:error, term()}
+
+  @optional_callbacks init: 1,
+                      step: 3,
+                      finish: 2,
+                      merge: 3,
+                      retract: 3,
+                      reads: 0,
+                      columns: 0,
+                      summary: 2
+
+  @doc """
+  The names of the columns `aggregate`'s value spreads into (`columns/0`), `nil` for one
+  that answers one value.
+  """
+  @spec columns(module()) :: [String.t()] | nil
+  def columns(aggregate) do
+    Code.ensure_loaded(aggregate)
+    if function_exported?(aggregate, :columns, 0), do: aggregate.columns()
+  end
 
   @doc "What `aggregate`'s readings are read as: its `reads/0`, `:any` when it has none."
   @spec reads(module()) :: :number | :comparable | :point | :any

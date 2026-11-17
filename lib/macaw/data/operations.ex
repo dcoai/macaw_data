@@ -34,7 +34,7 @@ defmodule Macaw.Data.Operations do
 
   # The keys of the steps that name an aggregate, which an aggregate may not declare as
   # its own (spec/04 §1.2).
-  @step_keys ~w(op field by as fn thresholds values)
+  @step_keys ~w(op field fields by as fn thresholds values)
 
   @typedoc """
   A fault: the path (a node's index, then its key; `"source"` and the table's path for a
@@ -206,18 +206,20 @@ defmodule Macaw.Data.Operations do
     # A named aggregate's options are the node's too (spec/04 §3.1).
     {declared, checked, faults} =
       Enum.reduce(module.options(), {keys(module.options()), checked, faults}, fn
-        {key, %Option{type: :aggregate}}, {declared, checked, faults} ->
-          case Map.get(checked, key) do
-            aggregate when is_atom(aggregate) and aggregate != nil ->
-              {more, more_faults} =
-                check_declared(registry, aggregate.options(), node, i, context)
+        {key, %Option{type: type}}, {declared, checked, faults}
+        when type in [:aggregate, :aggregates] ->
+          checked
+          |> Map.get(key)
+          |> List.wrap()
+          |> Enum.filter(&(is_atom(&1) and &1 != nil))
+          |> Enum.uniq()
+          |> Enum.reduce({declared, checked, faults}, fn aggregate, {declared, checked, faults} ->
+            {more, more_faults} =
+              check_declared(registry, aggregate.options(), node, i, context)
 
-              {declared ++ keys(aggregate.options()), Map.merge(checked, more),
-               faults ++ more_faults}
-
-            _none ->
-              {declared, checked, faults}
-          end
+            {declared ++ keys(aggregate.options()), Map.merge(checked, more),
+             faults ++ more_faults}
+          end)
 
         _option, acc ->
           acc
@@ -229,8 +231,22 @@ defmodule Macaw.Data.Operations do
           key not in declared,
           do: {[i, key], {:invalid_for, name}}
 
-    {Map.put(checked, "op", name), needs ++ faults ++ unread}
+    checked = Map.put(checked, "op", name)
+    {checked, needs ++ faults ++ unread ++ agreed(module, checked, faults, i)}
   end
+
+  # The faults between a node's options that no one option shows (`fields` and `fn` of
+  # unequal lengths, say), from the transform's `check/1`, once every option it declares
+  # holds its type (spec/04 §3.1).
+  defp agreed(module, checked, [], i) do
+    Code.ensure_loaded(module)
+
+    if function_exported?(module, :check, 1),
+      do: for({key, reason} <- module.check(checked), do: {[i, key], reason}),
+      else: []
+  end
+
+  defp agreed(_module, _checked, _faults, _i), do: []
 
   defp keys(options), do: Enum.map(options, &elem(&1, 0))
 
@@ -498,6 +514,9 @@ defmodule Macaw.Data.Operations do
   defp why({:reading, type}), do: "is no value of the field's type, #{type}"
   defp why({:context, key, kind}), do: "the context's #{key} is not #{reading(kind)}"
   defp why(:required), do: "is required"
+  defp why({:length, n}), do: "must name #{n}, one for each it pairs with"
+  defp why({:conflicts, key}), do: "cannot be given with #{key}"
+  defp why({:duplicate, name}), do: "names the column #{inspect(name)} twice"
   defp why(:not_a_node), do: "is not a node (a map with an op)"
   defp why({:invalid_for, op}), do: "is not read by #{op}"
   defp why({:unknown, kind, name}), do: "#{kind} #{inspect(name)} is not available"
@@ -516,6 +535,8 @@ defmodule Macaw.Data.Operations do
   defp reading(:comparable), do: "a number among numbers, or a time among times"
   defp reading(:point), do: "a number or a point [x, y]"
   defp reading(:instant), do: "a time"
+  defp reading(:map), do: "a map"
+  defp reading(:list), do: "a list"
 
   defp words(:field), do: "a field name"
   defp words(:name), do: "a column name"
@@ -534,6 +555,10 @@ defmodule Macaw.Data.Operations do
   defp words({:one_of, types}), do: types |> Enum.map(&words/1) |> or_list()
   defp words(:duration), do: "a duration [n, unit], unit one of " <> or_list(units())
   defp words(:aggregate), do: "the name of an aggregate"
+  defp words(:aggregates), do: "the name of an aggregate, or a list of them"
+
+  defp words(:interval),
+    do: "a span of time: seconds above zero, \"<n><unit>\" (s, m, h, d or w) or a duration"
 
   defp words(:term), do: "data"
 

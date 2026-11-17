@@ -24,6 +24,8 @@ defmodule Macaw.Data.Operations.Option do
   | `{:one_of, types}` | a value of the first of `types` that holds it |
   | `:duration` | `[n, unit]`, `unit` one of `units/0` by spelling |
   | `:aggregate` | the name of an aggregate in the registry, checked to its module |
+  | `:aggregates` | an aggregate's name, or a list of one or more, checked to its module or their modules |
+  | `:interval` | a span of time: a number of seconds above zero, `"<n><unit>"` (`s`, `m`, `h`, `d`, `w`) or a duration, checked to its seconds |
   | `:term` | any value |
 
   No atom is ever made: an enum value or a unit is matched against the declaration's own
@@ -55,6 +57,8 @@ defmodule Macaw.Data.Operations.Option do
           | {:one_of, [type()]}
           | :duration
           | :aggregate
+          | :aggregates
+          | :interval
           | :term
 
   @type t :: %__MODULE__{
@@ -68,6 +72,9 @@ defmodule Macaw.Data.Operations.Option do
   # A duration's units, each the seconds it names: an extent of time, never a calendar
   # walk, so a :day is 86,400 seconds and a :year 365 of those (spec/04 §4.3).
   @units [second: 1, minute: 60, hour: 3_600, day: 86_400, week: 604_800, year: 31_536_000]
+
+  # An interval's spelled units (`"15m"`, `"1h"`), each the seconds it names.
+  @interval_units %{"s" => 1, "m" => 60, "h" => 3_600, "d" => 86_400, "w" => 604_800}
 
   @doc "A duration's units and the seconds each names, in order."
   @spec units() :: [{atom(), pos_integer()}]
@@ -187,6 +194,42 @@ defmodule Macaw.Data.Operations.Option do
     case Registry.aggregate(registry, spelling) do
       {:ok, module} -> {:ok, module}
       :error -> {:error, {:unknown, :aggregate, spelling}}
+    end
+  end
+
+  def check(registry, :aggregates, names) when is_proper_list(names) and names != [] do
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, modules} ->
+      case check(registry, :aggregate, name) do
+        {:ok, module} -> {:cont, {:ok, modules ++ [module]}}
+        {:error, {:type, :aggregate}} -> {:halt, refuse(:aggregates)}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  def check(registry, :aggregates, name) do
+    case check(registry, :aggregate, name) do
+      {:error, {:type, :aggregate}} -> refuse(:aggregates)
+      checked -> checked
+    end
+  end
+
+  def check(_registry, :interval, seconds) when is_number(seconds) and seconds > 0,
+    do: {:ok, seconds}
+
+  def check(registry, :interval, [_n, _unit] = duration) do
+    case check(registry, :duration, duration) do
+      {:ok, [n, unit]} when n > 0 -> {:ok, n * Keyword.fetch!(@units, unit)}
+      _ -> refuse(:interval)
+    end
+  end
+
+  def check(_registry, :interval, spelled) when is_binary(spelled) do
+    with {n, unit} when n > 0 <- Integer.parse(spelled),
+         {:ok, seconds} <- Map.fetch(@interval_units, unit) do
+      {:ok, n * seconds}
+    else
+      _ -> refuse(:interval)
     end
   end
 

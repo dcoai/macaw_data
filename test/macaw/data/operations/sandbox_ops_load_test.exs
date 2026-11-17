@@ -17,7 +17,9 @@ defmodule Macaw.Data.Operations.SandboxOpsLoadTest do
               k: "k#{rem(i, 7)}",
               a: rem(i, 13),
               b: rem(i, 5),
-              at: DateTime.add(~U[2026-01-01 00:00:00Z], i * 3600)
+              at: DateTime.add(~U[2026-01-01 00:00:00Z], i * 3600),
+              m: %{a: i, b: rem(i, 7)},
+              l: [i, i + 1]
             }
 
   # One call of each table operation, every stack offset among them, and each statistic.
@@ -41,7 +43,13 @@ defmodule Macaw.Data.Operations.SandboxOpsLoadTest do
     {"density", ~S|%{field: "v", by: "k"}|},
     {"cumulative", ~S|%{field: "v", by: "k", order: "t"}|},
     {"time_parts",
-     ~S|%{field: "at", parts: [:year, :iso_week, :weekday, :hour], time_zone: "+02:00"}|}
+     ~S|%{field: "at", parts: [:year, :iso_week, :weekday, :hour], time_zone: "+02:00"}|},
+    {"aggregate", ~S|%{field: "v", fn: ["first", "max", "min", "last"], by: "k"}|},
+    {"aggregate", ~S|%{field: "v", fn: "box", by: "k"}|},
+    {"outliers", ~S|%{field: "v", by: "k", whisker: 0.01}|},
+    {"unpack", ~S|%{field: "m", keys: ["a", "b"], types: [:number, :number]}|},
+    {"explode", ~S|%{field: "l", type: :number}|},
+    {"bucket", ~S|%{field: "at", every: "1d"}|}
   ]
 
   defp idle_and_saturated(calls) do

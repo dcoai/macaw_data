@@ -33,6 +33,7 @@ defmodule Macaw.Data.OperationsTest do
       assert Enum.sort(Transform.behaviour_info(:optional_callbacks)) ==
                [
                  bind: 3,
+                 check: 1,
                  chunk: 3,
                  class: 1,
                  combine: 3,
@@ -72,15 +73,17 @@ defmodule Macaw.Data.OperationsTest do
 
       # spelling: allow, behaviour_info/1 is Elixir's
       assert Enum.sort(Aggregate.behaviour_info(:optional_callbacks)) == [
+               columns: 0,
                finish: 2,
                init: 1,
                merge: 3,
                reads: 0,
                retract: 3,
-               step: 3
+               step: 3,
+               summary: 2
              ]
 
-      assert Operations.step_keys() == ~w(op field by as fn thresholds values)
+      assert Operations.step_keys() == ~w(op field fields by as fn thresholds values)
 
       registry = registry()
       assert Operations.aggregate(registry, "spread", [3, nil, 9, 4], %{}) == {:ok, 6}

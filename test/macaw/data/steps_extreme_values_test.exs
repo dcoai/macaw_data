@@ -52,8 +52,28 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
             "fn" => aggregate,
             "by" => constant("g")
           }),
-          fixed_map(%{"field" => constant(["x", "y"]), "fn" => aggregate})
+          fixed_map(%{"field" => constant(["x", "y"]), "fn" => aggregate}),
+          fixed_map(%{
+            "field" => member_of(["x", "y"]),
+            "fn" => list_of(aggregate, min_length: 2, max_length: 3) |> map(&Enum.uniq/1),
+            "by" => constant("g")
+          }),
+          fixed_map(%{
+            "fields" => constant(["x", "y", "z"]),
+            "fn" => list_of(aggregate, length: 3)
+          })
         ]),
+      "outliers" =>
+        fixed_map(%{
+          "field" => member_of(["x", "y"]),
+          "by" => member_of(["g", ["g"]]),
+          "whisker" => member_of([1.5, 5.0e-324, 1.0e308])
+        }),
+      "unpack" => fixed_map(%{"field" => member_of(["x", "g"]), "keys" => constant(["a"])}),
+      "explode" =>
+        fixed_map(%{"field" => member_of(["x", "g"]), "type" => member_of(~w(number term))}),
+      "bucket" =>
+        fixed_map(%{"field" => member_of(["x", "g"]), "every" => member_of([1, "1h", 1.0e308])}),
       "bin" =>
         one_of([
           fixed_map(%{"field" => constant("x")}),
@@ -66,7 +86,8 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
           "field" => member_of(["x", "y"]),
           "fn" => member_of(~w(sum count min max mean)),
           "order" => member_of(["y", "z"]),
-          "by" => constant("g")
+          "by" => constant("g"),
+          "before" => member_of(["b", nil])
         }),
       "time_parts" =>
         fixed_map(%{
@@ -76,7 +97,8 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
               min_length: 1,
               max_length: 3
             ),
-          "time_zone" => member_of(["Etc/UTC", "+05:30", "Nowhere/Else"])
+          "time_zone" => member_of(["Etc/UTC", "+05:30", "Nowhere/Else"]),
+          "week_start" => member_of(~w(monday sunday))
         }),
       "density" =>
         one_of([
@@ -193,6 +215,16 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
   @tag verifies: "operations-extreme-values"
   property "cumulative answers any number column, through every running statistic" do
     each_answers("cumulative")
+  end
+
+  @tag verifies: "operations-extreme-values"
+  property "outliers answers any number column, through its fences" do
+    each_answers("outliers")
+  end
+
+  @tag verifies: "operations-extreme-values"
+  property "unpack, explode and bucket answer any number column, refusing it as no map, list or time" do
+    for op <- ~w(unpack explode bucket), do: each_answers(op)
   end
 
   @tag verifies: "operations-extreme-values"

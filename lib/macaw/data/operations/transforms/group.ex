@@ -6,6 +6,15 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   readings of `field`, `nil`s dropped; without `by`, one row of `as` alone. A pair field
   `[x, y]` reads each row as the point `[x, y]`, `x` in seconds when it is a time.
 
+  **Several aggregates in one step:** `fn` a list, each of `field` or of its own field in
+  `fields`, each under its own name in `as`, one column each beside the others in the
+  group's one row (an OHLC candle's `first`, `max`, `min` and `last`). Each has its
+  combining form where it has one: the step is a combine when every one has.
+
+  **A statistic of several numbers** (`box`) is written as one float column per number
+  (`q1`, `median`, `q3`, `low`, `high`, or the names `as` lists), packed directly, never
+  a column of terms.
+
   The columns are read from the table's own storage, a packed numeric column without
   building a row list.
   """
@@ -30,16 +39,22 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
       {"field",
        %Option{
          type: {:one_of, [:field, {:pair, :field}]},
-         required: true,
-         doc: "the column, or [x, y]"
+         default: nil,
+         doc: "the column, or [x, y]; every aggregate's, unless fields is given"
        }},
-      {"fn", %Option{type: :aggregate, required: true, doc: "the aggregate"}},
+      {"fields",
+       %Option{
+         type: {:list, {:one_of, [:field, {:pair, :field}]}},
+         default: nil,
+         doc: "a column (or [x, y]) for each aggregate of fn, in its order"
+       }},
+      {"fn", %Option{type: :aggregates, required: true, doc: "the aggregate, or a list of them"}},
       {"by", %Option{type: {:one_of, [:field, {:list, :field}]}, default: nil, doc: "the group"}},
       {"as",
        %Option{
-         type: :name,
+         type: {:one_of, [:name, {:list, {:one_of, [:name, {:list, :name}]}}]},
          default: nil,
-         doc: "the value's column; the aggregate's name by default"
+         doc: "the value's column, one for each aggregate; each aggregate's names by default"
        }}
     ]
   end
@@ -48,22 +63,94 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   def needs, do: []
 
   @impl true
-  def outputs(node, columns), do: group_outputs(node, node["fn"], columns)
+  def outputs(node, columns) do
+    by_columns = for name <- by_list(node["by"]), do: {name, Transforms.type_of(columns, name)}
+    by_columns ++ Enum.flat_map(measures(node), &measure_outputs(&1, columns))
+  end
 
   @impl true
   def run(node, table, context), do: Step.answer(__MODULE__, node, table, context)
 
-  # A combine (spec/04 §1.4) when the aggregate has the combining form; with any other
+  # `field` or `fields`, never both; as many fields as aggregates; and `as` naming every
+  # column the aggregates write, each once (spec/04 §3.1, §4.10).
+  @impl true
+  def check(%{"field" => nil, "fields" => nil}), do: [{"field", :required}]
+
+  def check(%{"field" => field, "fields" => fields}) when field != nil and fields != nil,
+    do: [{"fields", {:conflicts, "field"}}]
+
+  def check(%{"fn" => fns, "fields" => fields})
+      when is_list(fns) and is_list(fields) and length(fns) != length(fields),
+      do: [{"fields", {:length, length(fns)}}]
+
+  def check(%{"as" => as} = node) do
+    measures = measures(node)
+
+    cond do
+      many?(node) and as != nil and (not is_list(as) or length(as) != length(measures)) ->
+        [{"as", {:length, length(measures)}}]
+
+      bad = Enum.find(measures, &(not named?(&1))) ->
+        [{"as", {:type, as_type(bad.fn)}}]
+
+      true ->
+        names = Enum.flat_map(measures, & &1.names)
+
+        case names -- Enum.uniq_by(names, &Transforms.spell/1) do
+          [] -> []
+          [twice | _] -> [{"as", {:duplicate, twice}}]
+        end
+    end
+  end
+
+  # A measure's names hold its aggregate's columns: one name for one value, as many as a
+  # statistic of several numbers writes.
+  defp named?(%{fn: aggregate, names: names}) do
+    case Macaw.Data.Aggregate.columns(aggregate) do
+      nil -> match?([name] when not is_list(name), names)
+      columns -> length(names) == length(columns) and not Enum.any?(names, &is_list/1)
+    end
+  end
+
+  defp as_type(aggregate) do
+    case Macaw.Data.Aggregate.columns(aggregate) do
+      nil -> :name
+      columns -> {:list, :name, length(columns), length(columns)}
+    end
+  end
+
+  # A combine (spec/04 §1.4) when every aggregate has the combining form; with any other
   # (median, quantile, distinct, …), a global step: each chunk's part is its keys and
   # readings, and the merge reduces every group's readings at once.
   @impl true
-  def class(node), do: group_class(node["fn"])
+  def class(node) do
+    if Enum.all?(measures(node), &(group_class(&1.fn) == :combine)),
+      do: :combine,
+      else: :global
+  end
 
   @impl true
   def reads, do: []
 
   @impl true
-  def bind(node, table, _context), do: group_bind(node, node["fn"], table)
+  def bind(node, table, _context) do
+    if many?(node) do
+      node
+      |> measures()
+      |> Enum.reduce_while([], fn measure, bound ->
+        case group_bind(measure.node, measure.fn, table) do
+          {:error, {_field, reason}} -> {:halt, {:error, {measure.key, reason}}}
+          one -> {:cont, bound ++ [one]}
+        end
+      end)
+      |> case do
+        {:error, _} = fault -> fault
+        bound -> %{measures: bound}
+      end
+    else
+      group_bind(node, node["fn"], table)
+    end
+  end
 
   @impl true
   # The bound context alone: a chunk's part depends not on where it sits (`:at`, `:rows`),
@@ -71,35 +158,213 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   def resolve(_node, _view, bound), do: Map.drop(bound, [:at, :rows])
 
   @impl true
-  def chunk(node, view, bound) do
-    case class(node) do
-      :combine -> group_chunk(node, node["fn"], view, bound, name())
-      :global -> if streamed?(node), do: :streamed, else: global_chunk(view, bound, name())
+  def chunk(node, view, %{measures: bound}) do
+    class = class(node)
+    Enum.zip_with(measures(node), bound, &measure_chunk(&1, view, &2, class))
+  end
+
+  def chunk(node, view, bound), do: measure_chunk(hd(measures(node)), view, bound, class(node))
+
+  # One aggregate's part of a chunk: its groups and states in a combine; in a global step,
+  # its groups and states still where it has the combining form, else the chunk's keys and
+  # readings, or none where the merge folds the field where it lies.
+  defp measure_chunk(%{node: node, fn: aggregate}, view, bound, class) do
+    cond do
+      group_class(aggregate) == :combine -> group_chunk(node, aggregate, view, bound, name())
+      class == :global and streamed?(node) -> :streamed
+      true -> group_chunk(node, __MODULE__.Readings, view, bound, name())
     end
   end
 
   @impl true
-  def combine(node, a, b), do: group_combine(node["fn"], node, a, b)
+  def combine(node, a, b) do
+    if many?(node) do
+      [measures(node), a, b]
+      |> Enum.zip()
+      |> Enum.map(fn {measure, a, b} -> group_combine(measure.fn, measure.node, a, b) end)
+    else
+      group_combine(node["fn"], node, a, b)
+    end
+  end
 
-  # An inverse update, where the aggregate's is exact: count, and a sum of integers.
+  # An inverse update, where every aggregate's is exact: count, and a sum of integers.
   @impl true
   def update(node, partial, change, _bound) do
-    case class(node) do
-      :combine -> group_update(node["fn"], node, partial, change)
-      :global -> :recompute
+    case {class(node), many?(node)} do
+      {:global, _many} ->
+        :recompute
+
+      {:combine, false} ->
+        group_update(node["fn"], node, partial, change)
+
+      {:combine, true} ->
+        node
+        |> measures()
+        |> Enum.with_index()
+        |> Enum.reduce_while({:ok, []}, fn {measure, j}, {:ok, parts} ->
+          one = %{
+            change
+            | removed: Enum.at(change.removed, j),
+              inserted: Enum.at(change.inserted, j)
+          }
+
+          case group_update(measure.fn, measure.node, Enum.at(partial, j), one) do
+            {:ok, part} -> {:cont, {:ok, parts ++ [part]}}
+            :recompute -> {:halt, :recompute}
+          end
+        end)
     end
   end
 
   @impl true
   def finish(node, partial, at) do
-    case class(node) do
-      :combine ->
-        group_finish(node, node["fn"], partial, at)
+    class = class(node)
+    measures = measures(node)
 
-      :global ->
+    # Each aggregate's own partial: a combine's merged one, or every chunk's, in order.
+    partials =
+      cond do
+        not many?(node) -> [partial]
+        class == :combine and partial == nil -> Enum.map(measures, fn _ -> nil end)
+        class == :combine -> partial
+        partial == [] -> Enum.map(measures, fn _ -> [] end)
+        true -> partial |> Enum.zip() |> Enum.map(&Tuple.to_list/1)
+      end
+
+    measures
+    |> Enum.zip_with(partials, &measure_values(&1, &2, class, at))
+    |> finished(node, measures, at)
+  end
+
+  # One aggregate's groups in order of first appearance and its value of each.
+  defp measure_values(%{node: node, fn: aggregate}, partial, class, at) do
+    case {class, group_class(aggregate)} do
+      {:combine, :combine} ->
+        merged_values(node, aggregate, partial)
+
+      {:global, :combine} ->
+        merged =
+          case partial do
+            [] -> nil
+            [first | rest] -> Enum.reduce(rest, first, &group_combine(aggregate, node, &2, &1))
+          end
+
+        merged_values(node, aggregate, merged)
+
+      {:global, :global} ->
         if streamed?(node),
-          do: streamed_finish(node, at),
-          else: global_finish(node, node["fn"], partial, at)
+          do: streamed_values(node, aggregate, at),
+          else: global_values(node, aggregate, partial)
+    end
+  end
+
+  # The step's table from each aggregate's groups and values: `by`'s columns in the first
+  # one's order, then each aggregate's columns, a statistic of several numbers written as
+  # float columns; or the first value no column holds, as the fault at its field.
+  defp finished(results, node, measures, %{input: input, key: key}) do
+    [{order, _values} | _] = results
+    columns = outputs(node, Operations.columns(input))
+    by_count = length(by_list(node["by"]))
+    {by_columns, _value_columns} = Enum.split(columns, by_count)
+
+    by_values =
+      Enum.with_index(by_columns, fn _column, i -> Enum.map(order, &Enum.at(&1, i)) end)
+
+    written =
+      Enum.zip_with(measures, results, fn measure, {measure_order, values} ->
+        values = in_order(order, measure_order, values)
+
+        case Enum.find(values, &match?({:error, _}, &1)) do
+          nil -> written(measure, values)
+          {:error, reason} -> {:error, {measure.key, reason}}
+        end
+      end)
+
+    case Enum.find(written, &match?({:error, _}, &1)) do
+      nil ->
+        values = by_values ++ Enum.concat(written)
+        Step.output(input, key, Enum.zip_with(columns, values, fn {n, t}, v -> {n, t, v} end))
+
+      fault ->
+        fault
+    end
+  end
+
+  # An aggregate's values in the first aggregate's order of groups, which is its own: every
+  # aggregate reads every row's group.
+  defp in_order(order, order, values), do: values
+
+  defp in_order(order, measure_order, values) do
+    by_key = measure_order |> Enum.zip(values) |> Map.new()
+    Enum.map(order, &Map.get(by_key, &1))
+  end
+
+  # An aggregate's columns' values: its values, or a statistic of several numbers' as one
+  # packed float column a number, or the fault of a number past a float's range.
+  defp written(%{fn: aggregate}, values) do
+    case Macaw.Data.Aggregate.columns(aggregate) do
+      nil ->
+        [values]
+
+      columns ->
+        written =
+          for i <- 0..(length(columns) - 1) do
+            Transforms.floats(Enum.map(values, &(&1 && elem(&1, i))))
+          end
+
+        case Enum.find(written, &match?({:error, _}, &1)) do
+          nil -> Enum.map(written, fn {:ok, column} -> column end)
+          fault -> fault
+        end
+    end
+  end
+
+  # The aggregates the node names, each of one field under its names, with the node it is
+  # run as (the node's own, `field` and `fn` its) and the key its faults are answered at.
+  defp measures(%{"fn" => fns} = node) do
+    if many?(node) do
+      {fields, key} =
+        case node["fields"] do
+          nil -> {List.duplicate(node["field"], length(fns)), "field"}
+          fields -> {fields, "fields"}
+        end
+
+      fns = if is_list(fns), do: fns, else: List.duplicate(fns, length(fields))
+      as = if is_list(node["as"]), do: node["as"], else: []
+
+      fns
+      |> Enum.zip(fields)
+      |> Enum.with_index()
+      |> Enum.map(fn {{aggregate, field}, j} ->
+        names = names(aggregate, Enum.at(as, j))
+        measure(node, aggregate, field, names, key)
+      end)
+    else
+      [measure(node, fns, node["field"], names(fns, node["as"]), "field")]
+    end
+  end
+
+  defp measure(node, aggregate, field, names, key) do
+    as = if Macaw.Data.Aggregate.columns(aggregate), do: nil, else: hd(names)
+    sub = Map.merge(node, %{"field" => field, "fn" => aggregate, "fields" => nil, "as" => as})
+    %{node: sub, fn: aggregate, field: field, names: names, key: key}
+  end
+
+  defp names(aggregate, nil), do: Macaw.Data.Aggregate.columns(aggregate) || [aggregate.name()]
+  defp names(_aggregate, names) when is_list(names), do: names
+  defp names(_aggregate, name), do: [name]
+
+  # Whether the node names several aggregates, or one over several fields.
+  defp many?(node), do: is_list(node["fn"]) or node["fields"] != nil
+
+  defp measure_outputs(%{fn: aggregate, field: field, names: names}, columns) do
+    case Macaw.Data.Aggregate.columns(aggregate) do
+      nil ->
+        input = if is_list(field), do: :term, else: Transforms.type_of(columns, field)
+        [{hd(names), aggregate.output(input, %{})}]
+
+      _columns ->
+        for name <- names, do: {name, :number}
     end
   end
 
@@ -171,7 +436,20 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
             |> named(&[if(&1 == nil, do: nil, else: elem(strings, &1))])
 
           :values ->
-            listed(view, bound, aggregate, options, op)
+            case slots(view, by) do
+              {_form, _data, _validity} = slots ->
+                slotted(
+                  view,
+                  name,
+                  by,
+                  slots,
+                  aggregate.init(options),
+                  &aggregate.step(&1, &2, options)
+                )
+
+              :values ->
+                listed(view, bound, aggregate, options, op)
+            end
         end
 
       _pair_or_keys ->
@@ -300,6 +578,184 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
       _other ->
         :values
     end
+  end
+
+  # A number or a UTC or naive time `by` column's 64-bit slots and their validity,
+  # unsliced, which group the rows by their bits; a column of another form `:values`.
+  defp slots({chunk, _first, _count}, by) do
+    case Chunk.packed(chunk, by) do
+      {form, data, validity} when form in [:int64, :float64] -> {form, data, validity}
+      {form, us, validity, _p} when form in [:utc, :naive] -> {:int64, us, validity}
+      _other -> :values
+    end
+  end
+
+  # Grouped by one number or time column, each row's key read from its slot by its bits,
+  # no time decoded a row, and the field folded where it lies beside them; each group
+  # named once, by its first row's value as the column reads it (a time a `DateTime`).
+  defp slotted({chunk, first, count} = view, name, by, {form, data, validity}, init, step) do
+    held = %{init: init, step: step, first: first}
+
+    {groups, order} =
+      case {form, Chunk.packed(chunk, name)} do
+        {:int64, {values, value_data, value_validity}} when values in [:int64, :float64] ->
+          held =
+            Map.merge(held, %{
+              keys: if(Bitmap.count(validity, first, count) < count, do: validity),
+              values: if(Bitmap.count(value_validity, first, count) < count, do: value_validity)
+            })
+
+          value_data = binary_part(value_data, first * 8, count * 8)
+          key_data = binary_part(data, first * 8, count * 8)
+
+          if values == :int64,
+            do: int64_runs(value_data, key_data, first, held, :none, nil, 0, 0, %{}, []),
+            else: float64_runs(value_data, key_data, first, held, :none, nil, 0, 0, %{}, [])
+
+        _other ->
+          {_i, groups, order} =
+            Transforms.fold_view(view, name, {first, %{}, []}, fn reading, {i, groups, order} ->
+              key = if Bitmap.at(validity, i) == 1, do: slot(form, data, i)
+              {i + 1, grouped(groups, key, reading, i, held), new(groups, key, order)}
+            end)
+
+          {groups, order}
+      end
+
+    names =
+      Map.new(groups, fn
+        {nil, _group} -> {nil, [nil]}
+        {key, {_state, at, _n}} -> {key, Chunk.values(chunk, by, first + at, 1)}
+      end)
+
+    named({Enum.reverse(order), groups}, &Map.fetch!(names, &1))
+  end
+
+  # A run of rows of one key is stepped in the loop's own arguments, and its group put in
+  # the map once, when the key changes: a time bucket's rows lie in runs, so a row is a
+  # reading's step and no map update (spec/04 §4.18). A group met again takes up its state.
+  defp int64_runs(
+         <<v::signed-little-64, vs::binary>>,
+         keys,
+         i,
+         held,
+         run,
+         state,
+         at,
+         n,
+         groups,
+         order
+       ) do
+    key = if held.keys == nil or bit(held.keys, i) == 1, do: slot(:int64, keys, i - held.first)
+    reading = if held.values == nil or bit(held.values, i) == 1, do: v
+
+    if key === run do
+      int64_runs(
+        vs,
+        keys,
+        i + 1,
+        held,
+        run,
+        read(held.step, state, reading),
+        at,
+        n + 1,
+        groups,
+        order
+      )
+    else
+      {groups, order, state, at, n} = rerun(held, groups, order, run, state, at, n, key, i)
+
+      int64_runs(
+        vs,
+        keys,
+        i + 1,
+        held,
+        key,
+        read(held.step, state, reading),
+        at,
+        n,
+        groups,
+        order
+      )
+    end
+  end
+
+  defp int64_runs(<<>>, _keys, _i, _held, run, state, at, n, groups, order),
+    do: ran(groups, order, run, state, at, n)
+
+  defp float64_runs(
+         <<v::float-little-64, vs::binary>>,
+         keys,
+         i,
+         held,
+         run,
+         state,
+         at,
+         n,
+         groups,
+         order
+       ) do
+    key = if held.keys == nil or bit(held.keys, i) == 1, do: slot(:int64, keys, i - held.first)
+    reading = if held.values == nil or bit(held.values, i) == 1, do: v
+
+    if key === run do
+      float64_runs(
+        vs,
+        keys,
+        i + 1,
+        held,
+        run,
+        read(held.step, state, reading),
+        at,
+        n + 1,
+        groups,
+        order
+      )
+    else
+      {groups, order, state, at, n} = rerun(held, groups, order, run, state, at, n, key, i)
+
+      float64_runs(
+        vs,
+        keys,
+        i + 1,
+        held,
+        key,
+        read(held.step, state, reading),
+        at,
+        n,
+        groups,
+        order
+      )
+    end
+  end
+
+  defp float64_runs(<<>>, _keys, _i, _held, run, state, at, n, groups, order),
+    do: ran(groups, order, run, state, at, n)
+
+  # The run ended put in the map, and the next key's run begun: its group's state, first
+  # row and count of rows so far, or a new group's at row `i`, its count this row's.
+  defp rerun(held, groups, order, run, state, at, n, key, i) do
+    {groups, order} = ran(groups, order, run, state, at, n)
+
+    case groups do
+      %{^key => {state, at, n}} -> {groups, order, state, at, n + 1}
+      _ -> {groups, [key | order], held.init, i - held.first, 1}
+    end
+  end
+
+  defp ran(groups, order, :none, _state, _at, _n), do: {groups, order}
+  defp ran(groups, order, run, state, at, n), do: {Map.put(groups, run, {state, at, n}), order}
+
+  defp slot(:int64, data, i) do
+    skip = i * 8
+    <<_::binary-size(^skip), v::signed-little-64, _::binary>> = data
+    v
+  end
+
+  defp slot(:float64, data, i) do
+    skip = i * 8
+    <<_::binary-size(^skip), v::float-little-64, _::binary>> = data
+    v
   end
 
   # The groups by the readings and the keys as lists: a pair's points, which read two
@@ -545,32 +1001,19 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   end
 
   @doc false
-  def group_finish(%{"by" => by} = node, aggregate, merged, %{input: input, key: key}) do
-    options = options(node, aggregate)
-    by_names = by_list(by)
-    {order, groups, _rows} = merged || {[], %{}, nil}
-    order = if order == [] and by_names == [], do: [[]], else: order
-    states = Enum.map(order, &Map.get_lazy(groups, &1, fn -> aggregate.init(options) end))
-    columns = group_outputs(node, aggregate, Operations.columns(input))
-
-    finished = Enum.map(states, &aggregate.finish(&1, options))
-
-    values =
-      Enum.with_index(by_names, fn _name, i -> Enum.map(order, &Enum.at(&1, i)) end) ++
-        [finished]
-
-    output(input, key, columns, values, finished)
+  # A combine's table from its merged groups, as `sum` finishes it.
+  def group_finish(node, aggregate, merged, at) do
+    node = Map.merge(node, %{"fn" => aggregate, "fields" => nil})
+    finished([merged_values(node, aggregate, merged)], node, measures(node), at)
   end
 
-  # The step's table, or the fault of an aggregate value no column holds (spec/04 §3.1).
-  defp output(input, key, columns, values, finished) do
-    case Enum.find(finished, &match?({:error, _}, &1)) do
-      nil ->
-        Step.output(input, key, Enum.zip_with(columns, values, fn {n, t}, v -> {n, t, v} end))
-
-      {:error, reason} ->
-        {:error, {"field", reason}}
-    end
+  # The groups in order of first appearance and each one's state finished.
+  defp merged_values(%{"by" => by} = node, aggregate, merged) do
+    options = options(node, aggregate)
+    {order, groups, _rows} = merged || {[], %{}, nil}
+    order = if order == [] and by_list(by) == [], do: [[]], else: order
+    states = Enum.map(order, &Map.get_lazy(groups, &1, fn -> aggregate.init(options) end))
+    {order, Enum.map(states, &aggregate.finish(&1, options))}
   end
 
   defp options(node, aggregate), do: Map.take(node, Enum.map(aggregate.options(), &elem(&1, 0)))
@@ -605,10 +1048,9 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
     by in [nil, []] and not is_list(field) and function_exported?(aggregate, :step, 3)
   end
 
-  # The one row of a streamed global aggregate: the state folded over every chunk's run of
-  # the field, in order, finished.
-  defp streamed_finish(%{"field" => field} = node, %{input: input, key: key}) do
-    aggregate = node["fn"]
+  # The one group of a streamed global aggregate: the state folded over every chunk's run
+  # of the field, in order, finished.
+  defp streamed_values(%{"field" => field} = node, aggregate, %{input: input}) do
     options = options(node, aggregate)
     name = Transforms.name_in(Table.names(input), field)
 
@@ -621,9 +1063,7 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
           Packed.over(aggregate, Chunk.packed(chunk, name), first, count, state, options)
       end)
 
-    value = aggregate.finish(state, options)
-    columns = group_outputs(node, aggregate, Operations.columns(input))
-    output(input, key, columns, [[value]], [value])
+    {[[]], [aggregate.finish(state, options)]}
   end
 
   @doc false
@@ -638,38 +1078,27 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
     {keys, view_readings(view, bound.field, op)}
   end
 
-  @doc false
-  # Every chunk's keys and readings: one row a group in order of first appearance, its
-  # readings reduced at once, `nil`s dropped.
-  def global_finish(%{"by" => by} = node, aggregate, partials, %{input: input, key: key}) do
+  # Every chunk's groups of readings merged in chunk order: the groups in order of first
+  # appearance, each one's readings reduced at once, `nil`s dropped; a statistic of
+  # several numbers' summary.
+  defp global_values(%{"by" => by} = node, aggregate, partials) do
     options = options(node, aggregate)
-    by_names = by_list(by)
+    readings = __MODULE__.Readings
 
-    {order, groups} =
-      partials
-      |> Enum.flat_map(fn {keys, readings} -> Enum.zip(keys, readings) end)
-      |> Enum.reduce({[], %{}}, fn {k, reading}, {order, groups} ->
-        order = if Map.has_key?(groups, k), do: order, else: [k | order]
-        {order, Map.update(groups, k, [reading], &[reading | &1])}
-      end)
+    reduce =
+      if Macaw.Data.Aggregate.columns(aggregate),
+        do: &aggregate.summary(&1, options),
+        else: &aggregate.reduce(&1, options)
 
-    order = if order == [] and by_names == [], do: [[]], else: Enum.reverse(order)
-
-    values =
-      for k <- order do
-        groups
-        |> Map.get(k, [])
-        |> Enum.reverse()
-        |> Enum.reject(&is_nil/1)
-        |> aggregate.reduce(options)
+    merged =
+      case partials do
+        [] -> nil
+        [first | rest] -> Enum.reduce(rest, first, &group_combine(readings, node, &2, &1))
       end
 
-    columns = group_outputs(node, aggregate, Operations.columns(input))
-
-    keyed =
-      Enum.with_index(by_names, fn _name, i -> Enum.map(order, &Enum.at(&1, i)) end) ++ [values]
-
-    output(input, key, columns, keyed, values)
+    {order, groups, _rows} = merged || {[], %{}, nil}
+    order = if order == [] and by_list(by) == [], do: [[]], else: order
+    {order, Enum.map(order, &(groups |> Map.get(&1, []) |> Enum.reverse() |> reduce.()))}
   end
 
   defp by_list(nil), do: []
@@ -677,65 +1106,15 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   defp by_list(by), do: [by]
 end
 
-defmodule Macaw.Data.Operations.Transforms.Sum do
-  @moduledoc """
-  `sum` (spec/04 §4.10): `aggregate` with `fn: "sum"`, `as` `"sum"` by default. It is
-  vocabulary a design writes, not a deprecated alias.
-  """
-  @behaviour Macaw.Data.Transform
-
-  alias Macaw.Data.Operations.Aggregates
-  alias Macaw.Data.Operations.{Option, Step}
-  alias Macaw.Data.Operations.Transforms.Aggregate
-
-  @impl true
-  def name, do: "sum"
-
-  @impl true
-  def options do
-    [
-      {"field", %Option{type: :field, required: true, doc: "the column summed"}},
-      {"by", %Option{type: {:one_of, [:field, {:list, :field}]}, default: nil, doc: "the group"}},
-      {"as", %Option{type: :name, default: "sum", doc: "the sum's column"}}
-    ]
-  end
-
-  @impl true
-  def needs, do: []
-
-  @impl true
-  def outputs(node, columns), do: Aggregate.group_outputs(node, Aggregates.Sum, columns)
-
-  @impl true
-  def run(node, table, context), do: Step.answer(__MODULE__, node, table, context)
-
-  # A combine (spec/04 §1.4): each chunk's groups summed exactly, the sums merged.
-  @impl true
-  def class(_node), do: :combine
-
-  @impl true
-  def reads, do: []
-
-  @impl true
-  def bind(node, table, _context), do: Aggregate.group_bind(node, Aggregates.Sum, table)
-
-  @impl true
-  # The bound context alone: a chunk's part depends not on where it sits (`:at`, `:rows`),
-  # so its step key holds while other chunks come and go.
-  def resolve(_node, _view, bound), do: Map.drop(bound, [:at, :rows])
-
-  @impl true
-  def chunk(node, view, bound),
-    do: Aggregate.group_chunk(node, Aggregates.Sum, view, bound, name())
-
-  @impl true
-  def combine(node, a, b), do: Aggregate.group_combine(Aggregates.Sum, node, a, b)
-
-  # An inverse update while every reading is an integer (spec/04 §1.5).
-  @impl true
-  def update(node, partial, change, _bound),
-    do: Aggregate.group_update(Aggregates.Sum, node, partial, change)
-
-  @impl true
-  def finish(node, merged, at), do: Aggregate.group_finish(node, Aggregates.Sum, merged, at)
+defmodule Macaw.Data.Operations.Transforms.Aggregate.Readings do
+  @moduledoc false
+  # A global aggregate's part of a chunk, grouped as a combine's is (spec/04 §1.4): each
+  # group's readings, `nil`s dropped, newest first, so a reading costs a cell and the
+  # grouping is the combine's own, by a dictionary's codes where it has them. Two runs'
+  # readings merge with the first's before the second's; the merge reduces each group's
+  # readings at once.
+  def options, do: []
+  def init(_options), do: []
+  def step(readings, reading, _options), do: [reading | readings]
+  def merge(first, second, _options), do: second ++ first
 end

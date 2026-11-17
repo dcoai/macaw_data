@@ -17,15 +17,23 @@ defmodule Macaw.Data.Operations.Transforms do
   | `fold` | `fields*`, `as` |
   | `stack` | `fields*`, `order`, `offset` |
   | `bin` | `field*`, `thresholds`, `as`, `fn` |
-  | `aggregate`, `sum` | `field*`, `fn*` (`aggregate` only), `by`, `as` |
+  | `aggregate` | `field` or `fields`, `fn*` (one or a list), `by`, `as` |
+  | `sum` | `field*`, `by`, `as` |
   | `spectrum` | `field*`, `time`, `every`, `samples`, `window`, `detrend`, `as` |
   | `density` | `field*`, `by`, `extent`, `n`, `kernel`, `bandwidth`, `as` |
-  | `cumulative` | `field*`, `fn`, `order`, `by`, `as` |
-  | `time_parts` | `field*`, `parts*`, `time_zone` |
+  | `cumulative` | `field*`, `fn`, `order`, `by`, `as`, `before` |
+  | `time_parts` | `field*`, `parts*`, `time_zone`, `week_start` |
+  | `outliers` | `field*`, `by`, `whisker` |
+  | `unpack` | `field*`, `keys*`, `as`, `types` |
+  | `explode` | `field*`, `as`, `type` |
+  | `bucket` | `field*`, `every*`, `as` |
   """
 
   alias Macaw.Data.{Table, Window}
-  alias Macaw.Data.Table.{Chunk, Column}
+  alias Macaw.Data.Table.{Bitmap, Chunk, Column}
+
+  # The largest float: an integer past it has no float.
+  @largest 1.7976931348623157e308
   alias Macaw.Data.Operations.Option
 
   @doc "The modules of the table operations, in spec/04 §4's order."
@@ -46,7 +54,11 @@ defmodule Macaw.Data.Operations.Transforms do
       __MODULE__.Spectrum,
       __MODULE__.Density,
       __MODULE__.Cumulative,
-      __MODULE__.TimeParts
+      __MODULE__.TimeParts,
+      __MODULE__.Outliers,
+      __MODULE__.Unpack,
+      __MODULE__.Explode,
+      __MODULE__.Bucket
     ]
   end
 
@@ -106,6 +118,24 @@ defmodule Macaw.Data.Operations.Transforms do
   def selection(kept, _count), do: {:rows, kept}
 
   @doc false
+  # Numbers, or `nil`s, written as one packed float64 column (`Column.written/4`), each a
+  # float of its value: `{:ok, column}`, or `{:error, :overflow}` for an integer past a
+  # float's range, which no float holds (spec/04 §5).
+  @spec floats([number() | nil]) :: {:ok, Column.t()} | {:error, :overflow}
+  def floats(values) do
+    if Enum.all?(values, &(&1 == nil or is_float(&1) or abs(&1) <= @largest)),
+      do: {:ok, {:float64, float_data(values, <<>>), Bitmap.validity(values)}},
+      else: {:error, :overflow}
+  end
+
+  defp float_data([nil | rest], acc), do: float_data(rest, <<acc::binary, 0.0::float-little-64>>)
+
+  defp float_data([v | rest], acc),
+    do: float_data(rest, <<acc::binary, v / 1::float-little-64>>)
+
+  defp float_data([], acc), do: acc
+
+  @doc false
   @spec spell(Table.name()) :: String.t()
   def spell(name) when is_atom(name), do: Atom.to_string(name)
   def spell(name), do: name
@@ -159,9 +189,10 @@ defmodule Macaw.Data.Operations.Transforms do
   number as seconds (`seconds!/3`); `:positive`, a number above zero (a log scale's x);
   `:comparable`, numbers, or times of any kinds, not both; `:point`, a number or a point `[x, y]`;
   `:instant`, a time of any kind and never a number (`Macaw.Data.Source.Order.instant/1`);
-  `:any`, anything.
+  `:map`, a map that is no struct (`unpack`); `:list`, a list (`explode`); `:any`, anything.
   """
-  @type reading :: :number | :time | :positive | :comparable | :point | :instant | :any
+  @type reading ::
+          :number | :time | :positive | :comparable | :point | :instant | :map | :list | :any
 
   @doc false
   # Whether every reading of the column `name` reads as `kind` (spec/04 §3.1): checked
@@ -233,6 +264,8 @@ defmodule Macaw.Data.Operations.Transforms do
 
   defp reads?(_other, :time), do: false
   defp reads?(at, :instant), do: Window.instant?(at)
+  defp reads?(map, :map), do: is_map(map) and not is_struct(map)
+  defp reads?(list, :list), do: is_list(list)
 
   # Numbers with numbers, times of any kinds with times: the scale `Window.compare/2`
   # orders them on (macaw_data#141).
