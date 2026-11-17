@@ -191,6 +191,24 @@ defmodule Macaw.Data.TableChunksTest do
       assert Table.chunks(Table.trim(table, 9)) == []
       assert Table.column(Table.trim(table, 2), "v") == [3, 4, 5]
     end
+
+    # The chunks bullet's slice/3 (#332): slice/3 had been reached only through trim/2.
+    @tag verifies: "sources-table-chunks"
+    test "slice keeps the chunks the run spans, cut at both ends, and copies nothing" do
+      {:ok, table} =
+        Table.append(
+          Table.new!([{"v", :number, [1, 2, 3]}]),
+          Table.new!([{"v", :number, [4, 5]}])
+        )
+
+      [{a, 0, 3}, {b, 0, 2}] = Table.chunks(table)
+      assert [{^a, 1, 2}, {^b, 0, 1}] = Table.chunks(Table.slice(table, 1, 3))
+      assert [{^b, 1, 1}] = Table.chunks(Table.slice(table, 4, 9))
+      assert [{^a, 0, 1}] = Table.chunks(Table.slice(table, 0, 1))
+      assert Table.chunks(Table.slice(table, 5, 2)) == []
+      assert Table.column(Table.slice(table, 1, 3), "v") == [2, 3, 4]
+      assert Table.size(Table.slice(table, 1, 3)) == 3
+    end
   end
 
   describe "identity is the contents" do
