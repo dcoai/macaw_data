@@ -118,14 +118,22 @@ for generated floats and integers, signed zeros, values that round to zero and v
 | `%z` | the zone's offset from UTC with daylight time, `+hhmm`, empty for a time with no zone |
 | `%%` | a `%` |
 
-These are visualize's directives, and **`Macaw.Data.Format.time(format, value)` writes them as visualize's `Visualize.Format.time/2` does**, byte for byte over visualize's cases. It writes every kind of time macaw_data holds ([01 §1.1](01-sources.md#sources-table)): a `DateTime` by its own wall clock and zone, a UTC one and one in any other zone alike; a `NaiveDateTime`, which has no zone; a `Date`, its time of day midnight and no zone; and an integer, the microseconds since the Unix epoch a packed time column's instants are (`Table.Chunk.instants/4`), as a UTC `DateTime`. Any other value, and an integer past a `DateTime`'s range, is the locale's not-a-number. The directives `Calendar.strftime/3` has are written by it, given the locale's names, and the rest (`%L`, `%U`, `%w`, `%Z` and `%z`, and `%p`, whose names strftime would upper-case) by this module.
+These are visualize's directives, and **`Macaw.Data.Format.time(format, value)` writes them as visualize's `Visualize.Format.time/2` does**, byte for byte over visualize's cases. It writes every kind of time macaw_data holds ([01 §1.1](01-sources.md#sources-table)): a `DateTime` by its own wall clock and zone, a UTC one and one in any other zone alike; a `NaiveDateTime`, which has no zone; a `Date`, its time of day midnight and no zone; and an integer, the microseconds since the Unix epoch a packed time column's instants are (`Table.Chunk.instants/4`), as a UTC `DateTime`. Any other value, and an integer past a `DateTime`'s range, is the locale's not-a-number. The directives `Calendar.strftime/3` has are written byte for byte as it writes them, given the locale's names, and the rest (`%L`, `%U`, `%w`, `%Z` and `%z`, and `%p`, whose names strftime would upper-case) as visualize writes them.
 
-**A pattern costs strftime's call for each of its runs.** The pattern is read once, its runs decided then (a run naming a day or a month under another locale's names is given them; any other is strftime's own), so a pattern of strftime's directives alone is one call: 1,000 UTC `DateTime`s by `%Y-%m-%d %H:%M` cost 87,677 reductions and 0.78 ms, against 83,677 and 0.73 ms for `Calendar.strftime/2` alone and 258,419 and 2.84 ms for visualize's port; by `%H:%M:%S.%L %Z`, two runs and two directives of this module's, 133,703 and 1.34 ms against visualize's 225,272 and 2.57 ms (median of 15, load 6).
+**A pattern is compiled once, never read per value** (macaw_data#334). When the format is made, the pattern becomes its parts: each run of text one binary, each directive one part, carrying the locale's names it writes. Writing a value walks the parts, so a value's cost is its parts', whatever the length of the text between them; an integer from year 0 to 9999 is read into its UTC fields without building them through `DateTime.from_unix/2`. 1,000 times by `%Y-%m-%d %H:%M` cost 48,007 reductions and 0.40 ms as UTC `DateTime`s and 52,007 and 0.57 ms as integer microseconds, against 89,745 and 0.90 ms, and 127,745 and 1.38 ms, when each value handed its runs to `Calendar.strftime/3`, and 85,745 for `Calendar.strftime/2` alone; by `%H:%M:%S.%L %Z`, 47,110 and 0.51 ms against 134,256 and 1.49 ms; by `%a %e %b %I:%M %p` under another locale's names, 70,494 and 0.65 ms against 184,511 and 1.62 ms (#335; the times of one run).
 
 **The locale names the periods, the days and the months** ([§3](#format-locale)): `periods` (`AM`, `PM`), `days` and `short_days` (from Sunday, as d3's locale lists them), `months` and `short_months`, English's by default.
 
 ```test:format-time-conformance
 every case of visualize's Format.time/2 tests writes byte for byte what visualize writes: the original and the extended directives, %% and one pass, midnight and noon, a date's zero time and no zone, a naive time's no zone, %U from the first Sunday, an unknown directive and a trailing %, an offset off the hour, and a zone's abbreviation across a daylight-saving change
+```
+
+```test:format-time-identical
+for generated patterns of every directive, text and stray %, under English and two other locales' names, and generated UTC, zoned, naive, date and integer times from year -9999 to 9999, a compiled pattern writes what Calendar.strftime writes, and an integer what its DateTime writes, to either end of a DateTime's range
+```
+
+```test:format-time-cost
+1,000 times by %Y-%m-%d %H:%M, as UTC DateTimes and as integer microseconds, each cost at most their budget in reductions, and a pattern's text costs the same whatever its length
 ```
 
 ```test:format-time-kinds
