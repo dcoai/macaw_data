@@ -161,13 +161,16 @@ defmodule Macaw.Data.Monitor do
     %{monitor | sources: Map.put(monitor.sources, name, entry)}
   end
 
-  # A reader joins the pool of its source and its request but for budget and reducer.
+  # A reader joins the pool of its source and its request but for budget and reducer. A
+  # pool made for it starts as its source's pools do: undescribed, holding nothing; or,
+  # the source described, in the described form `described_pools/2` gives every pool then.
   defp join(monitor, name, %{source: source, ask: ask} = reader) do
     key = {source, Map.drop(ask, [:budget, :reduce])}
     monitor = %{monitor | readers: Map.put(monitor.readers, name, Map.put(reader, :pool, key))}
+    fresh = described_pool(monitor, pool(source, key, [name]))
 
     pools =
-      Map.update(monitor.pools, key, pool(source, key, [name]), fn pool ->
+      Map.update(monitor.pools, key, fresh, fn pool ->
         %{pool | readers: Enum.sort([name | pool.readers] |> Enum.uniq()), finished: nil}
       end)
 
@@ -388,7 +391,7 @@ defmodule Macaw.Data.Monitor do
           {:ok, _push} ->
             entry = %{entry | description: description, status: :live, due: nil, failures: 0}
             monitor = %{monitor | cache: Cache.put(monitor.cache, name, schema)}
-            put_entry_state(monitor, name, entry) |> described_pools(name, schema)
+            put_entry_state(monitor, name, entry) |> described_pools(name)
 
           {:error, faults} ->
             failed_source(monitor, name, {:description, faults}, now)
@@ -401,18 +404,28 @@ defmodule Macaw.Data.Monitor do
 
   # Every pool of a source described starts holding by a push merge of its own: a pull
   # pool's under a reference no message names.
-  defp described_pools(monitor, name, schema) do
-    description = monitor.sources[name].description
+  defp described_pools(monitor, name) do
+    update_pools(monitor, name, &described_pool(monitor, %{&1 | push: nil}))
+  end
 
-    update_pools(monitor, name, fn pool ->
-      %{
+  # A pool in its source's described form: the described schema unless it holds another,
+  # and a push merge of its own, fetched at its next turn. Every pool of a described
+  # source is in it, whenever it was made (#330); a pool of a source not yet described
+  # is left as it is, holding nothing, until its source is.
+  defp described_pool(monitor, %{source: name} = pool) do
+    case monitor.sources[name] do
+      %{description: %Description{} = description} ->
+        %{
+          pool
+          | schema: pool.schema || description.schema,
+            push: pool.push || Push.new!(name, make_ref(), push_options(monitor, description)),
+            received: 0,
+            refetch: true
+        }
+
+      _undescribed ->
         pool
-        | schema: pool.schema || schema,
-          push: Push.new!(name, make_ref(), push_options(monitor, description)),
-          received: 0,
-          refetch: true
-      }
-    end)
+    end
   end
 
   defp failed_source(monitor, name, reason, now) do
@@ -542,6 +555,8 @@ defmodule Macaw.Data.Monitor do
       else: monitor
   end
 
+  defp fetch?(%{push: nil, due: due}, now), do: due == nil or now >= due
+
   defp fetch?(%{push: push, due: due} = pool, now) do
     cond do
       Push.held(push) == nil -> due == nil or now >= due
@@ -559,6 +574,8 @@ defmodule Macaw.Data.Monitor do
   defp fetch(monitor, key, description, now, request) do
     pool = monitor.pools[key]
     entry = monitor.sources[pool.source]
+    # A pool with no merge yet takes its source's described form before it holds a snapshot.
+    pool = if pool.push, do: pool, else: described_pool(monitor, pool)
 
     case Source.fetch(entry.source, description, %{request | subscription: pool.ref}) do
       {:error, reason} ->
@@ -605,7 +622,7 @@ defmodule Macaw.Data.Monitor do
 
   # The schema the holding is in, from the merge's cache, put in the monitor's.
   defp adopted(monitor, key, pool) do
-    with %Delivery{schema: version} <- Push.held(pool.push),
+    with %Delivery{schema: version} <- holding(pool.push),
          {:ok, schema} <- Cache.fetch(Push.cache(pool.push), pool.source, version) do
       %{monitor | cache: Cache.put(monitor.cache, pool.source, schema)}
       |> put_pool(key, %{pool | schema: schema})
@@ -666,7 +683,7 @@ defmodule Macaw.Data.Monitor do
   defp finished(monitor, key, description, now, request) do
     pool = monitor.pools[key]
 
-    case pool.push && Push.held(pool.push) do
+    case holding(pool.push) do
       nil ->
         monitor
 
@@ -940,8 +957,8 @@ defmodule Macaw.Data.Monitor do
   defp to_kept?(true, _old, _new), do: false
   defp to_kept?(false, _old, _new), do: true
 
-  defp from_held?(%{push: %Push{} = push}, [from, _to]) when from != nil do
-    case Push.held(push) do
+  defp from_held?(%{push: push}, [from, _to]) when from != nil do
+    case holding(push) do
       %Delivery{served: %{window: [held, _]}} when held != nil ->
         Window.comparable?(from, held) and Window.compare(from, held) != :lt
 
@@ -1100,8 +1117,7 @@ defmodule Macaw.Data.Monitor do
   @spec held(t()) :: %{name() => Delivery.t()}
   def held(%__MODULE__{readers: readers, pools: pools}) do
     for {name, %{pool: key}} <- readers,
-        %{push: %Push{} = push} <- [pools[key]],
-        %Delivery{} = held <- [Push.held(push)],
+        %Delivery{} = held <- [holding(pools[key].push)],
         into: %{},
         do: {name, held}
   end
@@ -1180,6 +1196,11 @@ defmodule Macaw.Data.Monitor do
     do: %{monitor | sources: Map.put(monitor.sources, name, entry)}
 
   defp put_pool(monitor, key, pool), do: %{monitor | pools: Map.put(monitor.pools, key, pool)}
+
+  # What a pool's push merge holds; nothing for a pool with none yet, its source not
+  # described.
+  defp holding(nil), do: nil
+  defp holding(%Push{} = push), do: Push.held(push)
 
   defp update_pools(monitor, name, fun) do
     pools =

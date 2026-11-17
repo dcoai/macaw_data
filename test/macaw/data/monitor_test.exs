@@ -357,6 +357,40 @@ defmodule Macaw.Data.MonitorTest do
     end
   end
 
+  describe "a reader moving to a new pool" do
+    @tag verifies: "monitor-pool"
+    test "a reader put on a described pull source in a request of its own is fetched at the next tick" do
+      {source, agent} = Scripted.new(schema: @v1, rows: rows(1..20))
+      monitor = source |> one(window: [1, 20]) |> tick(0)
+
+      {:ok, monitor} = Monitor.put_reader(monitor, :b, source: :a, ask: [window: [5, 9]])
+      assert {:ok, monitor} = Monitor.tick(monitor, now: 1, at: @now)
+      assert column(Monitor.deliveries(monitor).b, :t) == [5, 6, 7, 8, 9]
+      assert Monitor.status(monitor) == %{a: :live, b: :live}
+      assert Scripted.calls(agent, :fetch) == 2
+
+      {:ok, monitor} = Monitor.ask(monitor, %{a: [window: [2, 3]]})
+      assert {:ok, monitor} = Monitor.tick(monitor, now: 2, at: @now)
+      assert column(Monitor.deliveries(monitor).a, :t) == [2, 3]
+    end
+
+    @tag verifies: "monitor-pool"
+    test "a reader sorted away from a pull feed's pool is fetched in its own, the feed's kept" do
+      signal = Signal.new!(:sine, [:t, :v], tick: 99)
+      readers = %{feed: [source: :s, ask: [budget: 50]], table: [source: :s, ask: [budget: 50]]}
+      monitor = Monitor.new!(%{s: signal}, readers) |> tick(0)
+      assert map_size(monitor.pools) == 1
+
+      {:ok, monitor} = Monitor.ask(monitor, %{table: [budget: 50, order: [{:v, :desc}]]})
+      assert {:ok, monitor} = Monitor.tick(monitor, now: 1, at: @now)
+      assert Monitor.status(monitor) == %{feed: :live, table: :live}
+      %{feed: feed, table: table} = Monitor.deliveries(monitor)
+      assert size(table) > 1
+      assert column(table, :v) == Enum.sort(column(table, :v), :desc)
+      assert Enum.sort(column(table, :t)) == Enum.sort(column(feed, :t))
+    end
+  end
+
   describe "errors and staleness are states" do
     @tag verifies: "monitor-states"
     test "a source that cannot describe is down, retried with backoff, and recovers" do

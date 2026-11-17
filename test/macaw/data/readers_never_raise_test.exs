@@ -854,6 +854,140 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
     end
   end
 
+  # A reader's request for the monitor's pull and push sources: mostly fields they can
+  # answer, each now and then of the wrong shape.
+  defp monitor_ask do
+    fields = [
+      window: one_of([constant(nil), tuple({integer(0..40), integer(0..40)}), leaf()]),
+      order: member_of([[{:v, :desc}], [{:t, :asc}], [{:v, :asc}], [{:w, :asc}], :v]),
+      budget: one_of([constant(nil), integer(1..60), leaf()]),
+      reduce: member_of([:none, {:m4, 5}, :nope]),
+      latest: boolean()
+    ]
+
+    gen all(
+          keys <- list_of(member_of(Keyword.keys(fields)), max_length: 3),
+          values <- fixed_list(for key <- Enum.uniq(keys), do: fields[key])
+        ) do
+      Enum.zip(Enum.uniq(keys), values)
+      |> Enum.map(fn
+        {:window, {from, to}} -> {:window, [min(from, to), max(from, to)]}
+        field -> field
+      end)
+    end
+  end
+
+  # One owner's call between turns: a reader put, dropped or moved to a new pool, a
+  # budget moved, a refetch asked, a source failing or answering again, or a turn.
+  defp monitor_call do
+    reader = member_of([:a, :b, :c, :d])
+
+    one_of([
+      tuple({constant(:put), reader, member_of([:p, :q, :r, :z]), monitor_ask()}),
+      tuple({constant(:remove), reader}),
+      tuple({constant(:ask), Gen.map_of(reader, monitor_ask(), min_length: 1, max_length: 3)}),
+      tuple(
+        {constant(:budget), Gen.map_of(reader, one_of([integer(1..60), leaf()]), max_length: 2)}
+      ),
+      constant(:refetch),
+      tuple({constant(:fail), member_of([:q, :r]), boolean()}),
+      tuple({constant(:tick), integer(0..2_000)}),
+      tuple({constant(:tick), integer(0..2_000)})
+    ])
+  end
+
+  @tag verifies: "data-errors-readers"
+  property "Monitor answers readers put, dropped, moved, sorted and re-windowed after the first description" do
+    alias Macaw.Data.Monitor
+    alias Macaw.Data.Source.Signal
+    alias Macaw.Data.Test.Scripted
+
+    schema = Schema.new!(%{t: %{type: :number, window: true}, v: %{type: :number}})
+    rows = for t <- 0..40, do: %{t: t, v: rem(t * 7, 11)}
+    at = ~U[2026-01-01 00:00:00Z]
+
+    check all(
+            calls <- list_of(monitor_call(), max_length: 12),
+            first <-
+              Gen.map_of(member_of([:a, :b, :c]), monitor_ask(), min_length: 1, max_length: 3)
+          ) do
+      {pushing, push_agent} = Scripted.new(schema: schema, supports: [:window, :push], rows: rows)
+      {pulled, pull_agent} = Scripted.new(schema: schema, rows: rows)
+      agents = %{q: push_agent, r: pull_agent}
+      sources = %{p: Signal.new!(:sine, [:t, :v], tick: 40), q: pushing, r: pulled}
+      sources_of = Stream.cycle([:p, :q, :r])
+
+      readers =
+        first
+        |> Enum.zip(sources_of)
+        |> Map.new(fn {{name, ask}, source} -> {name, [source: source, ask: ask]} end)
+
+      monitor =
+        case Monitor.new(sources, readers) do
+          {:ok, monitor} -> monitor
+          {:error, _faults} -> Monitor.new!(sources, %{})
+        end
+
+      monitor = monitor |> Monitor.tick!(now: 0, at: at) |> Scripted.drain()
+
+      {monitor, _now} =
+        Enum.reduce(calls, {monitor, 0}, fn call, {monitor, now} ->
+          {monitor, now} = called(monitor, call, now, agents, at)
+          assert_described_pools_hold(monitor)
+          assert is_map(Monitor.deliveries(monitor))
+          assert is_map(Monitor.held(monitor))
+          assert is_map(Monitor.status(monitor))
+          assert is_map(Monitor.errors(monitor))
+          assert Monitor.share(monitor) == monitor
+          {monitor, now}
+        end)
+
+      assert Monitor.stop(monitor) == :ok
+    end
+  end
+
+  defp called(monitor, {:put, name, source, ask}, now, _agents, _at),
+    do:
+      {kept(Macaw.Data.Monitor.put_reader(monitor, name, source: source, ask: ask), monitor), now}
+
+  defp called(monitor, {:remove, name}, now, _agents, _at),
+    do: {Macaw.Data.Monitor.remove_reader(monitor, name), now}
+
+  defp called(monitor, {:ask, asks}, now, _agents, _at),
+    do: {kept(Macaw.Data.Monitor.ask(monitor, asks), monitor), now}
+
+  defp called(monitor, {:budget, budgets}, now, _agents, _at),
+    do: {kept(Macaw.Data.Monitor.budget(monitor, budgets), monitor), now}
+
+  defp called(monitor, :refetch, now, _agents, _at),
+    do: {Macaw.Data.Monitor.refetch(monitor), now}
+
+  defp called(monitor, {:fail, source, failing?}, now, agents, _at) do
+    Macaw.Data.Test.Scripted.set(agents[source], error: if(failing?, do: :unavailable))
+    {monitor, now}
+  end
+
+  defp called(monitor, {:tick, step}, now, _agents, at) do
+    now = now + step
+    assert {:ok, monitor} = Macaw.Data.Monitor.tick(monitor, now: now, at: at)
+    {Macaw.Data.Test.Scripted.drain(monitor), now}
+  end
+
+  defp kept({:ok, monitor}, _was), do: monitor
+
+  defp kept({:error, faults}, was) do
+    assert is_binary(Fault.sentence(faults))
+    was
+  end
+
+  # The recurrence guard of #330: every pool of a described source holds a push merge,
+  # whenever the pool was made.
+  defp assert_described_pools_hold(monitor) do
+    for {_key, pool} <- monitor.pools, monitor.sources[pool.source].description != nil do
+      assert %Push{} = pool.push
+    end
+  end
+
   # The readers spec/00 §5 names, from the sentence itself, so neither can move alone
   # (#185): one that answers values has a twin at its arity, raising exactly its faults.
   defp named_readers do
