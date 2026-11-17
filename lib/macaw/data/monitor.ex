@@ -281,12 +281,16 @@ defmodule Macaw.Data.Monitor do
   defp at_once,
     do: System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
 
-  defp source_dues(_monitor, _name, %{description: nil, due: due}), do: [due || at_once()]
+  defp source_dues(monitor, name, %{description: description} = entry) do
+    case describe_at(entry) do
+      nil ->
+        for {_key, %{source: ^name} = pool} <- monitor.pools,
+            due <- pool_dues(monitor, pool, description),
+            do: due
 
-  defp source_dues(monitor, name, %{description: description}) do
-    for {_key, %{source: ^name} = pool} <- monitor.pools,
-        due <- pool_dues(monitor, pool, description),
-        do: due
+      at ->
+        [instant(at)]
+    end
   end
 
   # What a pool's turn (`step/4`) would do, and from when: its request asked as a tick asks
@@ -298,13 +302,14 @@ defmodule Macaw.Data.Monitor do
 
       {:ok, _request} ->
         [
-          subscribe_due(pool, description),
-          fetch_due(pool),
-          if(pool.push && Push.pending?(pool.push), do: at_once()),
-          finish_due(pool),
-          stale_due(pool, monitor)
+          subscribe_at(pool, description),
+          fetch_at(pool),
+          drain_at(pool),
+          finish_at(pool),
+          stale_at(pool, monitor)
         ]
         |> Enum.reject(&is_nil/1)
+        |> Enum.map(&instant/1)
     end
   end
 
@@ -315,36 +320,64 @@ defmodule Macaw.Data.Monitor do
       (pool.push == nil or (Push.held(pool.push) == nil and not Push.pending?(pool.push)))
   end
 
-  defp subscribe_due(%{ref: nil} = pool, description) do
-    if :push in description.supports, do: pool.due || at_once()
+  # -- when each step has work ------------------------------------------------------------------
+
+  # Each step of a turn says when it has work: `nil`, not until a message arrives or a
+  # request changes; `:once`, at once; or the owner's millisecond from which it has. The
+  # loop takes a step once its time is `reached?/2`, and `due/1` answers the earliest of
+  # them: one answer read by both, so the two agree by construction (macaw_data#339).
+  defp reached?(nil, _now), do: false
+  defp reached?(:once, _now), do: true
+  defp reached?(at, now), do: now >= at
+
+  defp instant(:once), do: at_once()
+  defp instant(at), do: at
+
+  # A source not yet described, at its retry.
+  defp describe_at(%{description: nil, due: due}), do: due || :once
+  defp describe_at(_entry), do: nil
+
+  # A pool of a pushing source not subscribed, at its retry.
+  defp subscribe_at(%{ref: nil} = pool, description) do
+    if :push in description.supports, do: pool.due || :once
   end
 
-  defp subscribe_due(_pool, _description), do: nil
+  defp subscribe_at(_pool, _description), do: nil
 
-  # As `fetch?/2`: a pool with no holding yet is the tick's to start at once.
-  defp fetch_due(%{push: nil}), do: at_once()
+  # A pool holding nothing, and a pulled one, at its retry or poll; one asked to fetch
+  # again (a moved request, `refetch/1`, a gap or another resolution) at once.
+  defp fetch_at(%{push: nil} = pool), do: pool.due || :once
 
-  defp fetch_due(%{push: push} = pool) do
+  defp fetch_at(%{push: push} = pool) do
     cond do
-      Push.held(push) == nil -> pool.due || at_once()
-      pool.refetch or Push.refetch(push) != nil -> at_once()
-      pool.ref == nil -> pool.due || at_once()
+      Push.held(push) == nil -> pool.due || :once
+      pool.refetch or Push.refetch(push) != nil -> :once
+      pool.ref == nil -> pool.due || :once
       true -> nil
     end
   end
 
-  defp finish_due(%{push: push} = pool) do
+  # A pool with messages received since its last drain, at once. Increments held back on
+  # a gap (`Push.pending?/1` counts them) are no drain's to apply: they wait for the
+  # snapshot that fills the gap, which is the fetch's, at its time (macaw_data#339).
+  defp drain_at(%{push: %Push{}, received: received}) when received > 0, do: :once
+  defp drain_at(_pool), do: nil
+
+  # A holding not finished for its readers as asked, or whose finishing failed, at once.
+  # The loop's own test (`same?/2`) reads the request at the tick's `at`.
+  defp finish_at(%{push: push} = pool) do
     if push != nil and Push.held(push) != nil and
          (pool.finished == nil or match?({:down, {:finish, _faults}}, pool.status)),
-       do: at_once()
+       do: :once
   end
 
-  defp stale_due(%{status: :live, last_ok: last, push: push}, %{stale_after: after_ms})
+  # A live holding unanswered, the millisecond it is past `stale_after:`.
+  defp stale_at(%{status: :live, last_ok: last, push: push}, %{stale_after: after_ms})
        when is_integer(after_ms) and is_integer(last) and push != nil do
     if Push.held(push) != nil, do: last + after_ms + 1
   end
 
-  defp stale_due(_pool, _monitor), do: nil
+  defp stale_at(_pool, _monitor), do: nil
 
   defp clock_faults(opts) do
     faults =
@@ -375,11 +408,7 @@ defmodule Macaw.Data.Monitor do
   defp described(monitor, name, now) do
     entry = monitor.sources[name]
 
-    cond do
-      entry.description != nil -> monitor
-      not due?(entry, now) -> monitor
-      true -> describe(monitor, name, now)
-    end
+    if reached?(describe_at(entry), now), do: describe(monitor, name, now), else: monitor
   end
 
   defp describe(monitor, name, now) do
@@ -458,9 +487,6 @@ defmodule Macaw.Data.Monitor do
     ]
   end
 
-  defp due?(%{due: nil}, _now), do: true
-  defp due?(%{due: due}, now), do: now >= due
-
   # -- 2. a pool's turn -------------------------------------------------------------------------
 
   defp step(monitor, key, now, at) do
@@ -521,7 +547,7 @@ defmodule Macaw.Data.Monitor do
   defp subscribed(monitor, key, description, now) do
     pool = monitor.pools[key]
 
-    if :push in description.supports and pool.ref == nil and due?(pool, now) do
+    if reached?(subscribe_at(pool, description), now) do
       entry = monitor.sources[pool.source]
 
       case Source.subscribe(entry.source, monitor.owner) do
@@ -550,22 +576,9 @@ defmodule Macaw.Data.Monitor do
   # -- 3. fetch ---------------------------------------------------------------------------------
 
   defp fetched(monitor, key, description, now, request) do
-    if fetch?(monitor.pools[key], now),
+    if reached?(fetch_at(monitor.pools[key]), now),
       do: fetch(monitor, key, description, now, request),
       else: monitor
-  end
-
-  defp fetch?(%{push: nil, due: due}, now), do: due == nil or now >= due
-
-  defp fetch?(%{push: push, due: due} = pool, now) do
-    cond do
-      Push.held(push) == nil -> due == nil or now >= due
-      pool.refetch -> true
-      # A gap in the numbering, or an increment at another resolution.
-      Push.refetch(push) != nil -> true
-      pool.ref == nil -> due == nil or now >= due
-      true -> false
-    end
   end
 
   # A fetch is the snapshot of what the source holds, handed to the merge by its position:
@@ -641,7 +654,7 @@ defmodule Macaw.Data.Monitor do
   defp drained(monitor, key, now) do
     pool = monitor.pools[key]
 
-    if pool.push != nil and Push.pending?(pool.push) do
+    if reached?(drain_at(pool), now) do
       entry = monitor.sources[pool.source]
 
       {faults, push} =
@@ -760,11 +773,8 @@ defmodule Macaw.Data.Monitor do
   defp recovered(%{status: {:down, {:finish, _faults}}} = pool), do: %{pool | status: :live}
   defp recovered(pool), do: pool
 
-  defp stale(%{status: :live, last_ok: last} = pool, now, %{stale_after: after_ms})
-       when is_integer(after_ms) and is_integer(last) and now - last > after_ms,
-       do: %{pool | status: :stale}
-
-  defp stale(pool, _now, _monitor), do: pool
+  defp stale(pool, now, monitor),
+    do: if(reached?(stale_at(pool, monitor), now), do: %{pool | status: :stale}, else: pool)
 
   # -- the owner's calls ------------------------------------------------------------------------
 

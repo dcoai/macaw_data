@@ -175,6 +175,35 @@ defmodule Macaw.Data.MonitorDueTest do
     end
   end
 
+  # macaw_data#339 (seed 597528): a refused request lets go of the holding, so the next
+  # push waits behind a gap in a fresh merge; the fetch that would fill it fails, and the
+  # increment held back is no drain's to apply. due/1 answered at once, yet a tick did
+  # nothing: the pool is due at its fetch's retry.
+  @tag verifies: "monitor-due"
+  test "an increment held back on a gap is due at the fetch's retry, not at once" do
+    c = %{
+      opts: [every: 50, backoff_max: 100, stale_after: nil],
+      kinds: [a: :push],
+      down: [],
+      ops:
+        [{:tick, 0}, {:push, 1}, :refused, {:fail, :a, true}, {:tick, 0}, :asked] ++
+          [{:push, 1}, {:tick, 89}]
+    }
+
+    {monitor, agents} = start(c)
+    agrees(monitor, 0, agents)
+
+    {monitor, now, _agents} =
+      Enum.reduce(c.ops, {monitor, 0, agents}, fn op, acc ->
+        {monitor, now, agents} = step(op, acc)
+        agrees(monitor, now, agents)
+        {monitor, now, agents}
+      end)
+
+    # The fetch failed once at 89: retried `every:` later.
+    assert Monitor.due(monitor) == {:at, now + 50}
+  end
+
   @tag verifies: "monitor-due"
   test "a pulled pool is due at its poll, a failed source at its retry, a pushing pool idle" do
     {pull, _} = Scripted.new(schema: @v1, rows: rows(0, 5))
