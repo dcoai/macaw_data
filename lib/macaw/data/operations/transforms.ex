@@ -25,6 +25,7 @@ defmodule Macaw.Data.Operations.Transforms do
   """
 
   alias Macaw.Data.{Table, Window}
+  alias Macaw.Data.Table.{Chunk, Column}
   alias Macaw.Data.Operations.Option
 
   @doc "The modules of the table operations, in spec/04 §4's order."
@@ -79,6 +80,22 @@ defmodule Macaw.Data.Operations.Transforms do
 
   def view_values({chunk, first, count}, name),
     do: Macaw.Data.Table.Chunk.values(chunk, name, first, count)
+
+  @doc false
+  # `fun.(value, acc)` over the values of the column named `name` in a chunk's view, in
+  # row order, `nil` where a value is missing and throughout for no column: read where
+  # they lie, by matching the chunk's buffers, and no list built (spec/04 §1.4,
+  # macaw_data#319). The step that computes over a column reads it so; `view_values/2` is
+  # for the one whose part is the values themselves.
+  @spec fold_view(Table.view(), Table.name() | nil, acc, (term(), acc -> acc)) :: acc
+        when acc: term()
+  def fold_view({_chunk, _first, count}, nil, acc, fun), do: nils(count, acc, fun)
+
+  def fold_view({chunk, first, count}, name, acc, fun),
+    do: Column.Read.fold(Chunk.packed(chunk, name), first, count, acc, fun)
+
+  defp nils(0, acc, _fun), do: acc
+  defp nils(n, acc, fun), do: nils(n - 1, fun.(nil, acc), fun)
 
   @doc false
   # A per-row selection of a view of `count` rows from the indexes kept (spec/04 §1.4).
@@ -157,11 +174,29 @@ defmodule Macaw.Data.Operations.Transforms do
   def readings(_table, _name, :any), do: :ok
 
   def readings(%Table{} = table, name, kind) do
-    if typed?(Table.column_type(table, name), kind) or
-         read_as?(Enum.flat_map(Table.chunks(table), &view_values(&1, name)), kind),
-       do: :ok,
-       else: {:error, {:reads, kind}}
+    if typed?(Table.column_type(table, name), kind) or read_as?(table, name, kind),
+      do: :ok,
+      else: {:error, {:reads, kind}}
   end
+
+  # Whether every value of an untyped column reads as `kind`, folded over its chunks where
+  # they lie: the first value that does not is held, and the rest passed over.
+  defp read_as?(table, name, kind) do
+    Enum.reduce(Table.chunks(table), :none, fn view, held ->
+      fold_view(view, name, held, &reading(&1, &2, kind))
+    end) != :refused
+  end
+
+  defp reading(_value, :refused, _kind), do: :refused
+  defp reading(nil, held, _kind), do: held
+
+  defp reading(value, :none, :comparable),
+    do: if(read_as?([value], :comparable), do: {:first, value}, else: :refused)
+
+  defp reading(value, {:first, first} = held, :comparable),
+    do: if(same_kind?(value, first), do: held, else: :refused)
+
+  defp reading(value, held, kind), do: if(read_as?([value], kind), do: held, else: :refused)
 
   defp typed?(:number, kind) when kind in [:number, :time, :comparable, :point], do: true
   defp typed?(:time, kind) when kind in [:time, :comparable, :instant], do: true

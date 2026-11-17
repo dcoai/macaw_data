@@ -70,23 +70,28 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
   end
 
   # The bins over the field's extent, its readings each a number (`bind/3`).
+  # A number column's extent is read from its buffers (`Table.extent/2`), any other's
+  # folded where it lies, each end the first of its equals.
   defp bound(field, name, thresholds, table) do
-    extent =
+    case edges(extent(table, name, field), thresholds) do
+      :overflow -> {:error, {"field", :overflow}}
+      edges -> %{name: name, field: field, edges: edges}
+    end
+  end
+
+  defp extent(table, name, field) do
+    if Table.column_type(table, name) == :number do
+      Table.extent(table, name)
+    else
       table
       |> Table.chunks()
       |> Enum.reduce(nil, fn view, extent ->
-        view
-        |> Transforms.view_values(name)
-        |> Enum.reduce(extent, fn
+        Transforms.fold_view(view, name, extent, fn
           nil, extent -> extent
           v, nil -> {Transforms.number!(v, field, name()), v}
           v, {lo, hi} -> {min(lo, Transforms.number!(v, field, name())), max(hi, v)}
         end)
       end)
-
-    case edges(extent, thresholds) do
-      :overflow -> {:error, {"field", :overflow}}
-      edges -> %{name: name, field: field, edges: edges}
     end
   end
 
@@ -104,9 +109,7 @@ defmodule Macaw.Data.Operations.Transforms.Bin do
     last = tuple_size(edges) - 1
 
     {bins, _row} =
-      view
-      |> Transforms.view_values(name)
-      |> Enum.reduce({%{}, 0}, fn
+      Transforms.fold_view(view, name, {%{}, 0}, fn
         nil, {bins, row} ->
           {bins, row + 1}
 

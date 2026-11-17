@@ -92,7 +92,12 @@ defmodule Macaw.Data.Operations.Transforms.Cumulative do
   # so its step key holds while other chunks come and go.
   def resolve(_node, _view, bound), do: Map.drop(bound, [:at, :rows])
 
+  # Along the rows' order with no `by`, every row's running value reads only the field, so
+  # the merge folds each chunk's run of it where it lies (`Transforms.fold_view/4`), and a
+  # chunk's part is its count of rows.
   @impl true
+  def chunk(_node, {_chunk, _first, count}, %{order: nil, by: []}), do: {:rows, count}
+
   def chunk(_node, {_chunk, _first, count} = view, %{field: field, order: order, by: by}) do
     keys =
       case by do
@@ -105,6 +110,37 @@ defmodule Macaw.Data.Operations.Transforms.Cumulative do
   end
 
   @impl true
+  # The path is the one `chunk/3` chose, read from its parts, so the two never disagree:
+  # an `order` or `by` naming no column resolves to none there, whatever the node says.
+  def finish(%{"fn" => fun, "field" => field} = node, [{:rows, _} | _] = partials, at) do
+    as = node["as"]
+    %{input: input, key: key} = at
+    {init, step, finish} = form(Map.fetch!(@fns, fun))
+    name = Transforms.name_in(Table.names(input), field)
+
+    {values, _state} =
+      Enum.reduce(Table.chunks(input), {[], init}, fn view, held ->
+        Transforms.fold_view(view, name, held, fn
+          nil, {values, state} -> {[finish.(state) | values], state}
+          reading, {values, state} -> running_row(step.(state, reading), values, finish)
+        end)
+      end)
+
+    values = Enum.reverse(values)
+
+    case Enum.find(values, &match?({:error, _}, &1)) do
+      nil ->
+        picks =
+          for {{:rows, count}, v} <- Enum.with_index(partials), i <- 0..(count - 1)//1, do: {v, i}
+
+        columns = outputs(node, Operations.columns(input))
+        Step.gather(input, picks, columns, %{as => values}, key)
+
+      {:error, reason} ->
+        {:error, {"field", reason}}
+    end
+  end
+
   def finish(%{"fn" => fun, "order" => order, "as" => as} = node, partials, at) do
     %{input: input, key: key} = at
     aggregate = Map.fetch!(@fns, fun)
@@ -157,6 +193,8 @@ defmodule Macaw.Data.Operations.Transforms.Cumulative do
 
     values
   end
+
+  defp running_row(state, values, finish), do: {[finish.(state) | values], state}
 
   # The statistic's streaming form, read at every row. A sum's, and a mean's, is a running
   # exact sum (`Macaw.Data.Exact.running_add/2`): the same value, to the bit, as the

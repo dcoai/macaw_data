@@ -122,21 +122,30 @@ defmodule Macaw.Data.Operations.Transforms.Ladder do
   defp on_scale(_table, nil, _kind), do: :ok
   defp on_scale(_table, _name, :linear), do: :ok
 
+  # A number column's extremes are read from its buffers (`Table.extent/2`); any other's
+  # values are folded where they lie (spec/04 §1.4.1).
   defp on_scale(table, name, kind) do
-    if Table.column_type(table, name) == :time do
-      :ok
-    else
-      most = if kind == :time, do: 1.0e301, else: 1.0e308
+    most = if kind == :time, do: 1.0e301, else: 1.0e308
+    within? = &(not is_number(&1) or abs(&1) < most)
 
-      table
-      |> Table.chunks()
-      |> Enum.all?(fn view ->
-        view
-        |> Transforms.view_values(name)
-        |> Enum.all?(&(not is_number(&1) or abs(&1) < most))
-      end)
-      |> if(do: :ok, else: {:error, :overflow})
-    end
+    held =
+      case Table.column_type(table, name) do
+        :time ->
+          true
+
+        :number ->
+          case Table.extent(table, name) do
+            nil -> true
+            {least, greatest} -> within?.(least) and within?.(greatest)
+          end
+
+        _other ->
+          Enum.reduce(Table.chunks(table), true, fn view, held ->
+            Transforms.fold_view(view, name, held, &(&2 and within?.(&1)))
+          end)
+      end
+
+    if held, do: :ok, else: {:error, :overflow}
   end
 
   @doc false

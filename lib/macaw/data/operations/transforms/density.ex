@@ -15,6 +15,7 @@ defmodule Macaw.Data.Operations.Transforms.Density do
   alias Macaw.Data.{Checked, Exact, Operations, Table}
   alias Macaw.Data.Operations.{Option, Step, Transforms}
   alias Macaw.Data.Operations.Aggregates.{Deviation, Quantile}
+  alias Macaw.Data.Table.{Chunk, Column}
 
   # 1 / √(2π), the Gaussian kernel's height.
   @gaussian 0.3989422804014327
@@ -168,6 +169,29 @@ defmodule Macaw.Data.Operations.Transforms.Density do
   # One chunk's groups in order of first appearance, each with its extent and bandwidth
   # and, at each point, the exact sum of its readings' kernels.
   @impl true
+  # Ungrouped, each point's sum folds the field's run where it lies
+  # (`Transforms.fold_view/4`), and a chunk with no reading has no group.
+  def chunk(%{"kernel" => kernel, "n" => n}, {chunk, first, count} = view, %{by: []} = bound)
+      when bound.name != nil do
+    %{name: name, groups: groups} = bound
+
+    if Column.Read.count_valid(Chunk.packed(chunk, name), first, count) == 0 do
+      {[], %{}}
+    else
+      {lo, hi, h, _count} = params = Map.fetch!(groups, [])
+
+      sums =
+        for x <- points(lo, hi, n) do
+          Transforms.fold_view(view, name, Exact.zero(), fn
+            nil, sum -> sum
+            v, sum -> Exact.add(sum, kernel(kernel, x, v, h))
+          end)
+        end
+
+      {[[]], %{[] => {params, sums}}}
+    end
+  end
+
   def chunk(%{"kernel" => kernel, "n" => n}, view, %{name: name, by: by, groups: groups}) do
     {order, readings} = collect(view, name, by, {[], %{}})
 

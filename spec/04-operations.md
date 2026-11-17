@@ -149,6 +149,32 @@ a chunk's step key is the step's identity, the context as it resolved for the ch
 take n: 100 reads only the chunks it returns, its work growing by a step a chunk and never with the rows; a chain of filter, window and take calls neither Table.rows/1 nor Operations.table/2
 ```
 
+#### 1.4.1 Inputs read where they lie {#operations-steps-in-place}
+
+**An operation reads its inputs where they lie, never decoding a column to compute** (macaw_data#317, #319). A step that computes over a column folds each chunk's packed run of it ([01 §1.1.6](01-sources.md#sources-table-packed)) by matching its buffers: `Transforms.fold_view/4` for a step, and for a statistic with the streaming form (§1.2) `Aggregates.Packed.over/6`, which answers the state `step/3` folded over the run's readings gives. A statistic that reads only a run's count, sum, extent or ends reads only those: `count` its validity bits, `sum` and `mean` of an int64 run its buffer summed as an integer, so exact as before, `min`, `max` and `extent` the run's extremes, `first`, `last` and `delta` its first and last present values. A step's part or output that is a row's own (a group's state, `bin`'s readings, `cumulative`'s running column) is built, as output is; the input is not copied into a list to build it. The native kernels (§1.7) read the same buffers, and the two paths' answers are equal.
+
+What still decodes, and why: `median`, `quantile`, `box` and `density`'s bandwidth sort every reading, so their part is the readings; `sort`, `stack`, `fold`, `spectrum`, `lttb` and `m4`'s finishes and `Step.gather/5` read the values they reorder or repack; a pair field `[x, y]`, a `by` of more than one column or of a column not a dictionary, and `cumulative` with `order` or `by` zip their columns' values row by row.
+
+The allocation gate, over 100,000 rows in 13 chunks on the Elixir path, in words of heap (`Macaw.Data.Test.Work.words/2`), its one-row output included, measured 2026-11-17:
+
+| Operation | Words | Before | Bound |
+|---|---|---|---|
+| `count`, `first`, `last`, `delta` (int64) | 10,672 to 10,969 | 217,094 to 3,419,180 | 1,200 a chunk |
+| `sum`, `mean`, the `sum` step (int64) | 11,196 to 12,247 | 518,034 to 820,139 | 1,200 a chunk |
+| `min`, `max`, `extent` (int64) | 11,879 to 12,115 | 218,894 to 620,577 | 1,200 a chunk |
+| `variance`, `deviation` (int64) | 1,012,304, 1,013,291 | 4,214,469, 4,214,869 | 11 a row: Welford's floats |
+| `slope` (int64) | 2,211,902 | 5,464,829 | 23 a row: its floats |
+| `sum`, `mean` (float64) | 2,056,331, 2,356,600 | 2,375,527, 2,677,707 | 21, 24 a row: the exact sum's map |
+| `min` (float64, ascending) | 211,884 | 420,827 | 3 a row: a new extreme's float |
+| `aggregate` `sum` by a dictionary column | 1,519,813 | 1,933,391 | 17 a row: the group's state |
+| `bin` | 6,845,281 | 7,562,686 | 72 a row: its partial and `values` |
+| `cumulative` along the rows | 4,036,854 | 9,849,871 | 45 a row: its column and the gather |
+| `density` | 320,842,805 | 321,278,395 | 3,250 a row: 100 points' kernels |
+
+```test:operations-step-reads-in-place
+count, sum, mean, min, max, extent, first, last and delta over 100,000 int64 rows, with and without gaps, allocate at most 1,200 words a chunk on the Elixir path, their words growing with the chunks and never with the rows; the statistics whose arithmetic makes a float a row, grouping, bin, cumulative and density stay within their pinned words a row; a statistic folded over any packed run, at any offset, is its step folded over the run's readings
+```
+
 ### 1.5 Caching: owned by the caller {#operations-cache}
 
 **The operations are pure** (macaw_data#9 §6): they hold no cache and no hidden state. The caller owns the cache of steps' per-chunk parts, since the frame or the feed knows when a chunk leaves its window. `Macaw.Data.Operations.Cache` is the example caller, a plain value the caller holds and passes back.

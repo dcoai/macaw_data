@@ -11,9 +11,12 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   """
   @behaviour Macaw.Data.Transform
 
+  import Bitwise
+
   alias Macaw.Data.{Native, Operations, Table}
   alias Macaw.Data.Operations.{Aggregates, Option, Step, Transforms}
-  alias Macaw.Data.Table.Chunk
+  alias Macaw.Data.Operations.Aggregates.Packed
+  alias Macaw.Data.Table.{Bitmap, Chunk, Column}
 
   # The aggregates whose state the native exact sum by group builds.
   @exact [Aggregates.Sum, Aggregates.Mean, Aggregates.Count]
@@ -71,7 +74,7 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   def chunk(node, view, bound) do
     case class(node) do
       :combine -> group_chunk(node, node["fn"], view, bound, name())
-      :global -> global_chunk(view, bound, name())
+      :global -> if streamed?(node), do: :streamed, else: global_chunk(view, bound, name())
     end
   end
 
@@ -90,8 +93,13 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   @impl true
   def finish(node, partial, at) do
     case class(node) do
-      :combine -> group_finish(node, node["fn"], partial, at)
-      :global -> global_finish(node, node["fn"], partial, at)
+      :combine ->
+        group_finish(node, node["fn"], partial, at)
+
+      :global ->
+        if streamed?(node),
+          do: streamed_finish(node, at),
+          else: global_finish(node, node["fn"], partial, at)
     end
   end
 
@@ -148,6 +156,155 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   # without them runs, and the reference the native kernel is held equal to.
   def group_chunk_elixir(node, aggregate, view, bound, op) do
     options = options(node, aggregate)
+
+    case {bound.field, bound.by} do
+      {{_field, name}, []} ->
+        view |> over(aggregate, name, options) |> one_group()
+
+      {{_field, name}, [by]} when name != nil ->
+        case dictionary(view, by) do
+          {_codes, _validity, strings} = dictionary ->
+            step = &aggregate.step(&1, &2, options)
+
+            view
+            |> coded_groups(name, dictionary, aggregate.init(options), step)
+            |> named(&[if(&1 == nil, do: nil, else: elem(strings, &1))])
+
+          :values ->
+            listed(view, bound, aggregate, options, op)
+        end
+
+      _pair_or_keys ->
+        listed(view, bound, aggregate, options, op)
+    end
+  end
+
+  # One group of every row of the view: the aggregate's state over the field's packed run
+  # (`Aggregates.Packed.over/6`), its first row and its count of rows. A column the rows
+  # lack reads `nil` throughout, so its state is the first.
+  defp over({_chunk, _first, count}, aggregate, nil, options),
+    do: {aggregate.init(options), 0, count}
+
+  defp over({chunk, first, count}, aggregate, name, options) do
+    column = Chunk.packed(chunk, name)
+    {Packed.over(aggregate, column, first, count, aggregate.init(options), options), 0, count}
+  end
+
+  # Grouped by one dictionary column, each row's code read from the codes at its slot by
+  # its bytes, and one map update a row, as `fold/7` makes it. A number column's buffer is
+  # matched slot by slot beside them, so no buffer is cut a row; a column of another form
+  # is folded where it lies (`Transforms.fold_view/4`).
+  defp coded_groups({chunk, first, count} = view, name, {codes, validity, strings}, init, step) do
+    held = %{
+      codes: codes,
+      code_bits: if(Bitmap.count(validity, first, count) < count, do: validity),
+      narrow: tuple_size(strings) <= 256,
+      first: first,
+      init: init,
+      step: step
+    }
+
+    {groups, order} =
+      case Chunk.packed(chunk, name) do
+        {form, data, data_validity} when form in [:int64, :float64] ->
+          bits = if Bitmap.count(data_validity, first, count) < count, do: data_validity
+          data = binary_part(data, first * 8, count * 8)
+          held = Map.put(held, :data_bits, bits)
+
+          if form == :int64,
+            do: int64_rows(data, held, first, %{}, []),
+            else: float64_rows(data, held, first, %{}, [])
+
+        _other ->
+          {_i, groups, order} =
+            Transforms.fold_view(view, name, {first, %{}, []}, fn reading, {i, groups, order} ->
+              key = if Bitmap.at(validity, i) == 1, do: code(held, i * 4)
+              {i + 1, grouped(groups, key, reading, i, held), new(groups, key, order)}
+            end)
+
+          {groups, order}
+      end
+
+    {Enum.reverse(order), groups}
+  end
+
+  # Each loop's row inlines its code, its reading and its group's update: a call a row
+  # is a reduction a row (spec/04 §4.10's 16 a row).
+  defp int64_rows(<<v::signed-little-64, ds::binary>>, held, i, groups, order) do
+    key = if held.code_bits == nil or bit(held.code_bits, i) == 1, do: code(held, i * 4)
+    reading = if held.data_bits == nil or bit(held.data_bits, i) == 1, do: v
+
+    case groups do
+      %{^key => {state, at, n}} ->
+        groups = %{groups | key => {read(held.step, state, reading), at, n + 1}}
+        int64_rows(ds, held, i + 1, groups, order)
+
+      _ ->
+        groups = Map.put(groups, key, {read(held.step, held.init, reading), i - held.first, 1})
+        int64_rows(ds, held, i + 1, groups, [key | order])
+    end
+  end
+
+  defp int64_rows(<<>>, _held, _i, groups, order), do: {groups, order}
+
+  defp float64_rows(<<v::float-little-64, ds::binary>>, held, i, groups, order) do
+    key = if held.code_bits == nil or bit(held.code_bits, i) == 1, do: code(held, i * 4)
+    reading = if held.data_bits == nil or bit(held.data_bits, i) == 1, do: v
+
+    case groups do
+      %{^key => {state, at, n}} ->
+        groups = %{groups | key => {read(held.step, state, reading), at, n + 1}}
+        float64_rows(ds, held, i + 1, groups, order)
+
+      _ ->
+        groups = Map.put(groups, key, {read(held.step, held.init, reading), i - held.first, 1})
+        float64_rows(ds, held, i + 1, groups, [key | order])
+    end
+  end
+
+  defp float64_rows(<<>>, _held, _i, groups, order), do: {groups, order}
+
+  # The groups with row `i`'s reading under its key: the key's state stepped, its first
+  # row kept and its count of rows one more; a new key's first state, at this row.
+  defp grouped(groups, key, reading, i, %{step: step} = held) do
+    case groups do
+      %{^key => {state, at, n}} -> %{groups | key => {read(step, state, reading), at, n + 1}}
+      _ -> Map.put(groups, key, {read(step, held.init, reading), i - held.first, 1})
+    end
+  end
+
+  # The keys in order of first appearance, newest first, with `key` if it is new.
+  defp new(groups, key, order) when is_map_key(groups, key), do: order
+  defp new(_groups, key, order), do: [key | order]
+
+  # The code at byte `j` of the codes: its low byte alone when the dictionary holds at
+  # most 256 strings, so every code fits one, else its four bytes.
+  defp code(%{codes: codes, narrow: true}, j), do: :binary.at(codes, j)
+
+  defp code(%{codes: codes}, j) do
+    :binary.at(codes, j) ||| :binary.at(codes, j + 1) <<< 8 ||| :binary.at(codes, j + 2) <<< 16 |||
+      :binary.at(codes, j + 3) <<< 24
+  end
+
+  defp bit(bitmap, i), do: :binary.at(bitmap, i >>> 3) >>> (i &&& 7) &&& 1
+
+  # A dictionary column's codes, their validity and its strings by code, unsliced, read by
+  # slot; a column of another form, or none, is read as its values.
+  defp dictionary(_view, nil), do: :values
+
+  defp dictionary({chunk, _first, _count}, name) do
+    case Chunk.packed(chunk, name) do
+      {:dictionary, codes, validity, dictionary, nil} ->
+        {codes, validity, dictionary |> Column.dictionary_strings() |> List.to_tuple()}
+
+      _other ->
+        :values
+    end
+  end
+
+  # The groups by the readings and the keys as lists: a pair's points, which read two
+  # columns at a row, and keys of any form but one dictionary column.
+  defp listed(view, bound, aggregate, options, op) do
     readings = view_readings(view, bound.field, op)
     step = &aggregate.step(&1, &2, options)
     init = aggregate.init(options)
@@ -157,18 +314,10 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
         readings |> fold_all(step, init, 0, nil) |> one_group()
 
       [name] ->
-        case coded(view, name) do
-          {codes, strings} ->
-            codes
-            |> fold(readings, step, init, 0, %{}, [])
-            |> named(&[if(&1 == nil, do: nil, else: elem(strings, &1))])
-
-          :values ->
-            view
-            |> Transforms.view_values(name)
-            |> fold(readings, step, init, 0, %{}, [])
-            |> named(&[&1])
-        end
+        view
+        |> Transforms.view_values(name)
+        |> fold(readings, step, init, 0, %{}, [])
+        |> named(&[&1])
 
       by ->
         by
@@ -222,21 +371,6 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
       end)
 
     {Enum.map(order, name), groups, rows}
-  end
-
-  # A dictionary column's rows as their codes, `nil` where a value is missing, and its
-  # strings by code: one group a code, named once. A column of another form is read as
-  # its values.
-  defp coded(_view, nil), do: :values
-
-  defp coded({chunk, first, count}, name) do
-    case Macaw.Data.Table.Chunk.storage(chunk, name, first, count) do
-      {:dictionary, _codes, _validity, _dictionary, nil} = column ->
-        Macaw.Data.Table.Column.codes(column, count)
-
-      _other ->
-        :values
-    end
   end
 
   # -- the native exact sum by group (spec/04 §5.1) -----------------------------------------
@@ -459,6 +593,37 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
     by_columns = for name <- by_list(by), do: {name, Transforms.type_of(columns, name)}
     input = if is_list(field), do: :term, else: Transforms.type_of(columns, field)
     by_columns ++ [{as || aggregate.name(), aggregate.output(input, %{})}]
+  end
+
+  # Whether a global aggregate runs over the input where it lies: one with the streaming
+  # form but no combining one (`variance`, `deviation`, `slope`, `delta`, `distinct`) of one
+  # field, ungrouped. Its value is `reduce/2`'s, the streaming form folded over every
+  # reading in order, so its merge folds each chunk's packed run in turn
+  # (`Aggregates.Packed.over/6`), and a chunk's part is none.
+  defp streamed?(%{"fn" => aggregate, "field" => field, "by" => by}) do
+    Code.ensure_loaded!(aggregate)
+    by in [nil, []] and not is_list(field) and function_exported?(aggregate, :step, 3)
+  end
+
+  # The one row of a streamed global aggregate: the state folded over every chunk's run of
+  # the field, in order, finished.
+  defp streamed_finish(%{"field" => field} = node, %{input: input, key: key}) do
+    aggregate = node["fn"]
+    options = options(node, aggregate)
+    name = Transforms.name_in(Table.names(input), field)
+
+    state =
+      Enum.reduce(Table.chunks(input), aggregate.init(options), fn
+        _view, state when name == nil ->
+          state
+
+        {chunk, first, count}, state ->
+          Packed.over(aggregate, Chunk.packed(chunk, name), first, count, state, options)
+      end)
+
+    value = aggregate.finish(state, options)
+    columns = group_outputs(node, aggregate, Operations.columns(input))
+    output(input, key, columns, [[value]], [value])
   end
 
   @doc false

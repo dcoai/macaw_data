@@ -269,6 +269,81 @@ defmodule Macaw.Data.Table.Column.Read do
   # Bit `i` of a bitmap, least-significant first.
   defp bit(bitmap, i), do: :binary.at(bitmap, i >>> 3) >>> (i &&& 7) &&& 1
 
+  # -- sums and ends (spec/04 §1.4, macaw_data#319) ---------------------------------------
+
+  @doc false
+  # The integer sum of the present values of an int64 column's `count` slots from
+  # `offset`: one loop over its buffer carrying the sum as an argument, so a slot costs no
+  # term while the sum is a small integer. `:other` for a column of another form.
+  @spec int64_sum(Column.t(), non_neg_integer(), non_neg_integer()) :: integer() | :other
+  def int64_sum({:int64, data, validity}, offset, count) do
+    data = binary_part(data, offset * 8, count * 8)
+
+    if Bitmap.count(validity, offset, count) == count,
+      do: int64_sum(data, 0),
+      else: int64_sum(data, validity, offset, 0)
+  end
+
+  def int64_sum(_column, _offset, _count), do: :other
+
+  defp int64_sum(<<v::signed-little-64, rest::binary>>, sum), do: int64_sum(rest, sum + v)
+  defp int64_sum(<<>>, sum), do: sum
+
+  defp int64_sum(<<v::signed-little-64, rest::binary>>, validity, i, sum) do
+    sum = if bit(validity, i) == 1, do: sum + v, else: sum
+    int64_sum(rest, validity, i + 1, sum)
+  end
+
+  defp int64_sum(<<>>, _validity, _i, sum), do: sum
+
+  @doc false
+  # The first present value of the `count` slots from `offset`, `{:ok, value}`, or `:none`:
+  # the validity bits scanned and the one value decoded, a form that keeps none folded.
+  @spec first_present(Column.t(), non_neg_integer(), non_neg_integer()) :: {:ok, term()} | :none
+  def first_present(column, offset, count) do
+    case Column.validity(column) do
+      nil ->
+        fold(column, offset, count, :none, fn
+          nil, held -> held
+          v, :none -> {:ok, v}
+          _v, held -> held
+        end)
+
+      validity ->
+        case set_bit(validity, offset, offset + count, 1) do
+          nil -> :none
+          i -> {:ok, one(column, i)}
+        end
+    end
+  end
+
+  @doc false
+  # The last present value of the `count` slots from `offset`, as `first_present/3`.
+  @spec last_present(Column.t(), non_neg_integer(), non_neg_integer()) :: {:ok, term()} | :none
+  def last_present(column, offset, count) do
+    case Column.validity(column) do
+      nil ->
+        fold(column, offset, count, :none, fn
+          nil, held -> held
+          v, _held -> {:ok, v}
+        end)
+
+      validity ->
+        case set_bit(validity, offset + count - 1, offset - 1, -1) do
+          nil -> :none
+          i -> {:ok, one(column, i)}
+        end
+    end
+  end
+
+  # The first slot from `i` toward `stop` (excluded), a step of `by`, whose bit is set.
+  defp set_bit(_bitmap, stop, stop, _by), do: nil
+
+  defp set_bit(bitmap, i, stop, by),
+    do: if(bit(bitmap, i) == 1, do: i, else: set_bit(bitmap, i + by, stop, by))
+
+  defp one(column, i), do: fold(column, i, 1, nil, fn v, _acc -> v end)
+
   # -- windows ----------------------------------------------------------------------------
 
   @doc false
