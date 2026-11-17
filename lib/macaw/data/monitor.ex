@@ -58,6 +58,9 @@ defmodule Macaw.Data.Monitor do
 
   @defaults [every: 1000, backoff_max: 30_000, stale_after: nil, limit: 100_000]
 
+  # Any instant: a request's checks never read its `now`.
+  @epoch ~U[1970-01-01 00:00:00Z]
+
   defstruct sources: %{},
             readers: %{},
             pools: %{},
@@ -234,6 +237,111 @@ defmodule Macaw.Data.Monitor do
         raise Macaw.Data.Error, reason: faults, what: "not a tick", words: &words/1
     end
   end
+
+  @doc """
+  When the monitor's next tick is due (macaw_data#321): `{:at, ms}`, the owner's monotonic
+  millisecond from which `tick/2` has work, or `:idle` when no tick has any until a message
+  arrives or a reader's request changes. It reads the fields the loop reads, so a tick at a
+  `now:` before `ms` makes no call and changes nothing, and one at or after it does:
+
+  - a source not yet described, at its retry (`every:`, backed off), its pools waiting;
+  - a pool of a pushing source not subscribed, at its retry; a pool holding nothing, at its
+    retry; a pulled pool, at its poll (`every:` after its last fetch);
+  - at once: a pool asked to fetch again (a moved request, `refetch/1`, a gap or another
+    resolution its push found), one with pushes buffered, one whose holding is not
+    finished for its readers as asked or whose finishing failed, and one whose request its
+    schema cannot answer that has yet to let go of what it held;
+  - a live reader unanswered, the millisecond it is past `stale_after:`.
+
+  The earliest of them is the answer. One due at once is due at the clock's start, the
+  runtime's first monotonic millisecond, at or before every reading of it. A pool whose
+  request its schema cannot answer waits for a new one, and a pushing pool holding what it
+  asked waits for its pushes: neither is due.
+
+      iex> alias Macaw.Data.Monitor
+      iex> alias Macaw.Data.Source.Signal
+      iex> sources = %{wave: Signal.new!(:sine, [:t, :v], window: 100, tick: 500)}
+      iex> {:ok, monitor} = Monitor.new(sources, %{chart: [source: :wave, ask: [budget: 20]]}, every: 250)
+      iex> {:ok, monitor} = Monitor.tick(monitor, now: 1_000, at: ~U[2026-11-01 00:00:00Z])
+      iex> Monitor.due(monitor)
+      {:at, 1_250}
+  """
+  @spec due(t()) :: {:at, integer()} | :idle
+  def due(%__MODULE__{} = monitor) do
+    dues =
+      for {name, entry} <- monitor.sources, due <- source_dues(monitor, name, entry), do: due
+
+    if dues == [], do: :idle, else: {:at, Enum.min(dues)}
+  end
+
+  # The runtime's first monotonic millisecond: a due at once is due from it.
+  defp at_once,
+    do: System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond)
+
+  defp source_dues(_monitor, _name, %{description: nil, due: due}), do: [due || at_once()]
+
+  defp source_dues(monitor, name, %{description: description}) do
+    for {_key, %{source: ^name} = pool} <- monitor.pools,
+        due <- pool_dues(monitor, pool, description),
+        do: due
+  end
+
+  # What a pool's turn (`step/4`) would do, and from when: its request asked as a tick asks
+  # it, at any instant, since a request's checks never read its `now`.
+  defp pool_dues(monitor, pool, description) do
+    case asked(monitor, pool, pool.schema || description.schema, @epoch) do
+      {:error, faults} ->
+        if let_go?(pool, faults), do: [], else: [at_once()]
+
+      {:ok, _request} ->
+        [
+          subscribe_due(pool, description),
+          fetch_due(pool),
+          if(pool.push && Push.pending?(pool.push), do: at_once()),
+          finish_due(pool),
+          stale_due(pool, monitor)
+        ]
+        |> Enum.reject(&is_nil/1)
+    end
+  end
+
+  # A pool whose request is refused lets go of what it held, once: done when it holds and
+  # buffers nothing and hands out nothing, down for those faults.
+  defp let_go?(pool, faults) do
+    pool.status == {:down, {:request, faults}} and pool.out == %{} and
+      (pool.push == nil or (Push.held(pool.push) == nil and not Push.pending?(pool.push)))
+  end
+
+  defp subscribe_due(%{ref: nil} = pool, description) do
+    if :push in description.supports, do: pool.due || at_once()
+  end
+
+  defp subscribe_due(_pool, _description), do: nil
+
+  # As `fetch?/2`: a pool with no holding yet is the tick's to start at once.
+  defp fetch_due(%{push: nil}), do: at_once()
+
+  defp fetch_due(%{push: push} = pool) do
+    cond do
+      Push.held(push) == nil -> pool.due || at_once()
+      pool.refetch or Push.refetch(push) != nil -> at_once()
+      pool.ref == nil -> pool.due || at_once()
+      true -> nil
+    end
+  end
+
+  defp finish_due(%{push: push} = pool) do
+    if push != nil and Push.held(push) != nil and
+         (pool.finished == nil or match?({:down, {:finish, _faults}}, pool.status)),
+       do: at_once()
+  end
+
+  defp stale_due(%{status: :live, last_ok: last, push: push}, %{stale_after: after_ms})
+       when is_integer(after_ms) and is_integer(last) and push != nil do
+    if Push.held(push) != nil, do: last + after_ms + 1
+  end
+
+  defp stale_due(_pool, _monitor), do: nil
 
   defp clock_faults(opts) do
     faults =
