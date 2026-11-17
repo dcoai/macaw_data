@@ -93,6 +93,21 @@ rules:
     - elixir ci/rules.exs --self-test
     - elixir ci/rules.exs
 
+# No tracked file is too large to push (ci/sizes.exs, #311, spec/00 §3): any file past
+# 40 MiB fails, under GitHub's 50 MiB warning, and so does surfex's open segment,
+# .surfex/surfex.log, past 20 MiB, the bound at which it is broken (`mix surfex.log
+# --break`). It lists the tracked files with git, which the slim image lacks. The
+# self-test plants a file past each bound first, so a check that checks nothing fails.
+sizes:
+  image: $ELIXIR_IMAGE
+  stage: check
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git > /dev/null
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+  script:
+    - elixir ci/sizes.exs --self-test
+    - elixir ci/sizes.exs
+
 # Every spec link resolves (ci/spec_links.exs, the family's copy, #162): links into
 # another Macaw repository are checked by shape here, where no sibling checkout exists.
 # The self-test plants a broken link of each kind first, so a check that checks nothing

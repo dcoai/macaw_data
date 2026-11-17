@@ -46,6 +46,12 @@ this library's copies are the ones its manifest names and the manifest lists eve
 
 **The family's rules for tests and state hold here** (macaw_data#286, dco-tek/macaw/macaw#280). CI's `rules` job runs `ci/rules.exs`, after its self-test: no clock timing code, sleep or atom count in test code (`test/` and the conformance kit, test code that ships), and no application environment read under `lib/`, outside `ci/rules_allowlist.exs`, whose every entry names its file, call, count and reason. The kernels' wall-time bounds are there, because a NIF makes no reductions to count, and so is `Native.Kernels`' compile-time `native:` setting, pending macaw_data#288. A weekly pipeline schedule with `STRESS=true` runs the `stress` job: `ci/stress.exs` runs the suite 18 times, six at once, each with its own seed, and a failed run names the seed that reproduces it.
 
+**No tracked file is too large to push** (macaw_data#311). GitHub warns on a file past 50 MiB and refuses one past 100 MiB, and GitLab accepts both, so CI's `sizes` job runs `ci/sizes.exs`, after its self-test, over the files git tracks: any file past **40 MiB** fails, named with its size. The relation log is the one tracked file that grows on nearly every commit, so it is segmented by size: **surfex's open segment, `.surfex/surfex.log`, past 20 MiB fails**, and is broken with `MIX_ENV=test mix surfex.log --break`, which closes it as the next `surfex_N.log`, chained to the one before. A closed segment never grows, and `.surfex/*.log merge=union` merges every segment's concurrent appends. A segment past the general bound is spread over segments under it, each closed by a break, as macaw_data#311 did with the 56 MiB log.
+
+```test:data-dependencies-sizes
+every file this library tracks is within its bound; a planted file past 40 MiB fails, named with its size, and an open segment past 20 MiB fails naming the break, while a file at the bound, a closed segment, an untracked file and a deleted one pass
+```
+
 ## 4. Order of work {#data-order}
 
 Built in the family's order of work, which puts first what adopters consume. Each step is done; what each release brought is the CHANGELOG's, and its version mix.exs's, never this spec's (macaw_data#238):
