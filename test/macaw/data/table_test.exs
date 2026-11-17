@@ -182,17 +182,16 @@ defmodule Macaw.Data.TableTest do
 
     @tag verifies: "table-row-helpers"
     property "get/2 answers as key/2's key fetched, for any row and name (#294)" do
-      # A row's keys may be any atom, `true` among them; a name is never `nil` (no schema or
-      # table takes it), so the names are the words and their spellings. A `nil` key is
-      # left out: `key/2` answers `nil` over one when nothing is remembered, and this
-      # property's reference is `key/2` (macaw_data#307, filed from #304).
+      # A row's keys may be any atom, `nil` and `true` among them (macaw_data#307), and the
+      # names any word, either spelling, and `nil`.
       words = [:cpu, :mem, :host]
-      keys = spelled(words ++ [true])
+      keys = spelled(words ++ [nil, true])
 
       check all(
               row <- Gen.map_of(keys, one_of([integer(), constant(nil)]), max_length: 6),
               names <-
-                list_of(one_of([spelled(words), constant("nope"), constant(:nope)]),
+                list_of(
+                  one_of([spelled(words ++ [nil, true]), constant("nope"), constant(:nope)]),
                   max_length: 4
                 )
             ) do
@@ -206,6 +205,56 @@ defmodule Macaw.Data.TableTest do
           assert Table.get(row, name) == expected
         end
       end
+    end
+
+    # The key that spells `name` in `row`, read from the row alone: `nil` is no name, and a
+    # row's `nil` key no name's (macaw_data#307).
+    defp spelling(_row, nil), do: nil
+    defp spelling(row, name) when is_map_key(row, name), do: name
+
+    defp spelling(row, name) when is_atom(name),
+      do: if(is_map_key(row, Atom.to_string(name)), do: Atom.to_string(name))
+
+    defp spelling(row, name),
+      do: Enum.find(Map.keys(row), &(is_atom(&1) and &1 != nil and Atom.to_string(&1) == name))
+
+    # Each name's key, read in a fresh process, so no key is remembered.
+    defp fresh_keys(row, names),
+      do: Task.await(Task.async(fn -> Enum.map(names, &Table.key(row, &1)) end))
+
+    @tag verifies: "table-row-helpers"
+    property "key/2 answers the key that spells the name, fresh or after other reads (#307)" do
+      words = [:cpu, :mem, :host]
+      atoms = words ++ [nil, true]
+      keys = spelled(atoms)
+      names = one_of([spelled(atoms), constant("nope"), constant(:nope)])
+      a_row = Gen.map_of(keys, integer(), max_length: 6)
+
+      check all(
+              row <- a_row,
+              names <- list_of(names, max_length: 6),
+              before <- list_of(a_row, max_length: 4)
+            ) do
+        expected = Enum.map(names, &spelling(row, &1))
+        assert fresh_keys(row, names) == expected
+
+        # The memo warmed by other rows first: every name read over each of them.
+        for other <- before, name <- names, do: Table.key(other, name)
+        assert Enum.map(names, &Table.key(row, &1)) == expected
+      end
+    end
+
+    @tag verifies: "table-row-helpers"
+    test "nil is no name: a row's nil key is held, and no name reads it (#307)" do
+      row = %{nil => 44, :cpu => -39}
+
+      assert fresh_keys(row, ["cpu", nil, "nil", :cpu]) == [:cpu, nil, nil, :cpu]
+      assert Table.get(row, "cpu") == -39
+      assert Table.get(row, nil) == nil
+      assert Table.get(row, "nil") == nil
+      assert Table.key(%{"nil" => 1}, nil) == nil
+      assert Table.get(%{"nil" => 1}, nil) == nil
+      assert Table.key(%{"nil" => 1}, "nil") == "nil"
     end
 
     defp sum([], _name, acc), do: acc

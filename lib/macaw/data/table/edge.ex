@@ -168,14 +168,18 @@ defmodule Macaw.Data.Table.Edge do
 
   # -- reading a row --------------------------------------------------------------------------
 
+  # `nil` is no name (spec/01 §1): a row's `nil` key is held but is no column, so it is no
+  # key of any name, and the name `nil` has none.
+  def key(_row, nil), do: nil
   def key(row, name) when is_map_key(row, name), do: name
 
   def key(row, name) when is_atom(name),
     do: if(is_map_key(row, Atom.to_string(name)), do: Atom.to_string(name))
 
+  # Nothing remembered is `nil`, which a row may hold as a key: it is a scan, never a read.
   def key(row, name) when is_binary(name) do
     case Process.get({Macaw.Data.Table, name}) do
-      key when is_map_key(row, key) -> key
+      key when key != nil and is_map_key(row, key) -> key
       _other -> scan(row, name)
     end
   end
@@ -198,7 +202,8 @@ defmodule Macaw.Data.Table.Edge do
   def other(_row, _name), do: nil
 
   defp scan(row, name) do
-    found = Enum.find(Map.keys(row), &(is_atom(&1) and Atom.to_string(&1) == name))
+    # A `nil` key spells "nil" but is no column: no name finds it.
+    found = Enum.find(Map.keys(row), &(is_atom(&1) and &1 != nil and Atom.to_string(&1) == name))
     if found, do: Process.put({Macaw.Data.Table, name}, found)
     found
   end

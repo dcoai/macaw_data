@@ -709,9 +709,12 @@ defmodule Macaw.Data.Table do
   an atom name as its string and a string name as the atom key spelled the same. `nil`
   when neither is a key. No atom is ever made. A present key is read with one match, and
   the other spelling is looked for only on a miss (macaw_data#294): it is the read a frame
-  loop makes for every channel of every item.
+  loop makes for every channel of every item. `nil` is no name (macaw_data#307): `get(row,
+  nil)` is `nil`, and a row's `nil` key is read by no name.
   """
   @spec get(map(), name()) :: term()
+  def get(_row, nil), do: nil
+
   def get(row, name) do
     case row do
       %{^name => value} -> value
@@ -723,7 +726,8 @@ defmodule Macaw.Data.Table do
   The key of `row` that spells `name`: `name` itself when it is a key, else the key of the
   other spelling, `nil` when neither is. The atom key a string finds is remembered for the
   calling process, so reading one field from every row scans one row's keys. No atom is
-  ever made or looked up by name: the remembered key is one a row held.
+  ever made or looked up by name: the remembered key is one a row held. `nil` is no name,
+  so `key(row, nil)` is `nil`, no key, and a row's `nil` key is no name's (macaw_data#307).
 
       iex> Macaw.Data.Table.key(%{cpu: 1}, "cpu")
       :cpu
