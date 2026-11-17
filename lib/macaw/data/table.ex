@@ -959,6 +959,17 @@ defmodule Macaw.Data.Table do
   """
   @spec apply(t(), map()) :: {t(), list(), non_neg_integer()}
   def apply(%__MODULE__{} = table, change) when is_map(change) do
+    {table, faults, unheld, nil} = apply_indexed(table, Map.delete(change, :index), nil)
+    {table, faults, unheld}
+  end
+
+  @doc false
+  # As `apply/2`, keeping a holder's identity index of the table in step
+  # (`Macaw.Data.Table.Identity`, macaw_data#324): `{table, faults, unheld, index}`. `index`
+  # is the index of `table`'s rows under `change.schema`'s identity, or `nil` for none; a
+  # table laid in event time or of no origin is never indexed.
+  @spec apply_indexed(t(), map(), map() | nil) :: {t(), list(), non_neg_integer(), map() | nil}
+  def apply_indexed(%__MODULE__{} = table, change, index) when is_map(change) do
     change =
       Map.merge(
         %{insert: [], retract: [], replace: [], schema: nil, settled: nil, thinned: false},
@@ -967,16 +978,16 @@ defmodule Macaw.Data.Table do
 
     chunks = whole(table)
 
-    {chunks, next, faults, unheld} =
+    {chunks, next, faults, unheld, index} =
       Macaw.Data.Table.Apply.run(
         %{header: header(table), origin: table.origin, chunks: chunks, next: table.next},
-        change
+        Map.put(change, :index, index)
       )
 
     applied = with_chunks(table, chunks, next)
 
     {%__MODULE__{applied | sorted: applied_sorted(table, applied, change, faults)}, faults,
-     unheld}
+     unheld, index}
   end
 
   # The column a table is still sorted by once a change is applied (macaw_data#261). A

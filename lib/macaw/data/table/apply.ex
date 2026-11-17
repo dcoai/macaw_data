@@ -8,12 +8,14 @@ defmodule Macaw.Data.Table.Apply do
   # guesses.
 
   alias Macaw.Data.{Schema, Table}
-  alias Macaw.Data.Table.{Chunk, Column, Delta, Origin}
+  alias Macaw.Data.Table.{Chunk, Column, Delta, Identity, Origin}
 
   @doc false
-  # `{chunks, next, faults, unheld}`: the table's whole chunks after the change, the
-  # source position after its last row, the faults in order, and the retractions a thinned
-  # holding lacks.
+  # `{chunks, next, faults, unheld, index}`: the table's whole chunks after the change, the
+  # source position after its last row, the faults in order, the retractions a thinned
+  # holding lacks, and the holding's identity index kept in step (`Table.Identity`),
+  # `nil` for a table not indexed. `change.index` is that index of the chunks given, or
+  # `nil`; only a table laid by row count under a source's origin is indexed.
   def run(%{header: header, origin: origin, chunks: chunks, next: next}, change) do
     schema = change.schema
 
@@ -26,7 +28,8 @@ defmodule Macaw.Data.Table.Apply do
       time: (origin && origin.window) || (schema && Schema.window_field(schema)),
       identity: if(schema, do: Schema.identity(schema), else: []),
       settled: change.settled,
-      thinned?: change.thinned
+      thinned?: change.thinned,
+      indexed?: Map.get(change, :index) != nil
     }
 
     retract = Enum.map(change.retract, &edge(&1, ctx))
@@ -35,15 +38,23 @@ defmodule Macaw.Data.Table.Apply do
 
     case packs(insert, ctx) do
       {:ok, packed} ->
-        state = %{chunks: chunks, next: next, faults: [], unheld: 0, touched: MapSet.new()}
+        state = %{
+          chunks: chunks,
+          next: next,
+          faults: [],
+          unheld: 0,
+          touched: MapSet.new(),
+          index: Map.get(change, :index)
+        }
+
         state = Enum.reduce(retract, state, &retract(&1, &2, ctx))
         state = Enum.reduce(replace, state, &range(&1, &2, ctx))
         state = insert(insert, state, Map.put(ctx, :packed, packed))
         chunks = Enum.map(state.chunks, &compacted(&1, state.touched))
-        {chunks, state.next, state.faults, state.unheld}
+        {chunks, state.next, state.faults, state.unheld, state.index}
 
       {:error, faults} ->
-        {chunks, next, [{:table, faults}], 0}
+        {chunks, next, [{:table, faults}], 0, Map.get(change, :index)}
     end
   end
 
@@ -122,35 +133,36 @@ defmodule Macaw.Data.Table.Apply do
 
   # -- row retractions (spec/01 §4.2) ---------------------------------------------------------
 
+  # A retraction naming a whole identity is found by it (macaw_data#324): in the chunks
+  # the holding's index names for it, or the chunk of its slot, or else every chunk, and
+  # in each chunk only the rows its identity columns hold it at, read where they lie
+  # (`Identity.find/3`). One naming no identity, or under a schema declaring none, reads
+  # the rows of those chunks (of every chunk without a slot) and matches each, as it did.
+  # Either way the rows matched are the same, in the same order.
   defp retract(retraction, state, ctx) do
-    candidates =
-      if ctx.windowed? do
-        slot = Origin.slot_of(ctx.origin, ctx.time && Table.get(retraction, ctx.time))
-        for {chunk, k} <- Enum.with_index(state.chunks), slot_of(chunk) == slot, do: {chunk, k}
-      else
-        Enum.with_index(state.chunks)
-      end
+    key = if ctx.identity != [], do: Identity.row_key(ctx.identity, retraction)
+    candidates = candidates(retraction, key, state, ctx)
 
     named =
       for {chunk, k} <- candidates,
-          {row, ref} <- Chunk.read(chunk),
+          {row, i} <- held(chunk, key, ctx),
           names?(retraction, row, ctx),
-          do: {row, k, ref}
+          do: {row, k, i}
 
     case Enum.uniq_by(named, &normal(elem(&1, 0))) do
       [_one] ->
-        [{_row, k, ref} | _] = named
-        delete(state, k, ref, ctx)
+        [{row, k, i} | _] = named
+        delete(state, k, i, row, ctx)
 
       [] when ctx.thinned? ->
         %{state | unheld: state.unheld + 1}
 
       [] ->
-        held = for chunk <- state.chunks, {row, _ref} <- Chunk.read(chunk), do: row
+        same = same(retraction, key, candidates, state, ctx)
 
         %{
           state
-          | faults: state.faults ++ [{:retract, missing(retraction, held, ctx), retraction}]
+          | faults: state.faults ++ [{:retract, missing(retraction, same, ctx), retraction}]
         }
 
       _several ->
@@ -158,25 +170,86 @@ defmodule Macaw.Data.Table.Apply do
     end
   end
 
-  # One held row withdrawn: from a settled chunk's delta, or an open chunk written again.
-  defp delete(state, k, ref, ctx) do
+  # The chunks a retraction can be held in, each with its place: the chunk of its slot in
+  # event time; the chunks the index names for its identity; else every chunk.
+  defp candidates(retraction, _key, state, %{windowed?: true} = ctx) do
+    slot = Origin.slot_of(ctx.origin, ctx.time && Table.get(retraction, ctx.time))
+    for {chunk, k} <- Enum.with_index(state.chunks), slot_of(chunk) == slot, do: {chunk, k}
+  end
+
+  defp candidates(_retraction, key, state, %{indexed?: true}) when key != nil do
+    case Identity.chunks(state.index, key) do
+      [] ->
+        []
+
+      ids ->
+        for {chunk, k} <- Enum.with_index(state.chunks), Chunk.id(chunk) in ids, do: {chunk, k}
+    end
+  end
+
+  defp candidates(_retraction, _key, state, _ctx), do: Enum.with_index(state.chunks)
+
+  # A chunk's rows that may match, each with its index in the chunk as read: those holding
+  # the identity `key`, found where the identity columns lie; every row with no key.
+  defp held(chunk, nil, _ctx),
+    do: chunk |> Chunk.read() |> Enum.with_index(fn {row, _ref}, i -> {row, i} end)
+
+  defp held(chunk, key, ctx) do
+    for i <- Identity.find(chunk, ctx.identity, key), do: {hd(Chunk.rows(chunk, i, 1)), i}
+  end
+
+  # The held rows of the retraction's identity, for telling a moved row from one not held:
+  # all of them, wherever they are. The index names every chunk holding one; a slot names
+  # only its own, so in event time every chunk is searched, as every row was read before.
+  defp same(_retraction, nil, _candidates, _state, _ctx), do: []
+
+  defp same(_retraction, key, candidates, state, ctx) do
+    chunks = if ctx.windowed?, do: Enum.with_index(state.chunks), else: candidates
+    for {chunk, _k} <- chunks, {row, _i} <- held(chunk, key, ctx), do: row
+  end
+
+  # One held row withdrawn, row `i` of chunk `k` as read: from a settled chunk's delta, or
+  # an open chunk written again, its slots cut where they lie (`Chunk.without/2`) or its
+  # rows packed again. The index forgets it.
+  defp delete(state, k, i, row, ctx) do
     chunk = Enum.at(state.chunks, k)
+    state = unindex(state, row, chunk, ctx)
 
     if settled?(chunk, ctx) do
       delta = chunk.delta || %Delta{window: ctx.time}
 
       delta =
-        case ref do
+        case Chunk.ref(chunk, i) do
           {:base, i} -> %{delta | deleted: MapSet.put(delta.deleted, i)}
           {:side, j} -> %{delta | side: List.delete_at(delta.side, j)}
         end
 
       put(state, k, Chunk.with_delta(chunk, delta))
     else
-      rows = for {row, r} <- Chunk.read(chunk), r != ref, do: row
-      rewrite(state, k, chunk, rows, ctx)
+      case Chunk.without(chunk, i) do
+        {:ok, cut} when cut.size > 0 ->
+          %{state | chunks: List.replace_at(state.chunks, k, cut)}
+
+        _repack ->
+          ref = Chunk.ref(chunk, i)
+          rows = for {row, r} <- Chunk.read(chunk), r != ref, do: row
+          rewrite(state, k, chunk, rows, ctx)
+      end
     end
   end
+
+  defp unindex(%{index: nil} = state, _row, _chunk, _ctx), do: state
+
+  defp unindex(state, row, chunk, ctx),
+    do: %{
+      state
+      | index: Identity.delete(state.index, Identity.row_key(ctx.identity, row), Chunk.id(chunk))
+    }
+
+  defp index(%{index: nil} = state, _row, _id, _ctx), do: state
+
+  defp index(state, row, id, ctx),
+    do: %{state | index: Identity.put(state.index, Identity.row_key(ctx.identity, row), id)}
 
   # With identity declared, every field the retraction names equals the row's, the window
   # field compared as instants; without, the whole row.
@@ -193,13 +266,10 @@ defmodule Macaw.Data.Table.Apply do
     end
   end
 
-  # Held only at another window value is a moved row; else it is not held.
-  defp missing(retraction, held, ctx) do
-    id = ctx.schema && Schema.identity(ctx.schema, retraction)
+  # Held only at another window value is a moved row; else it is not held. `same` is
+  # every held row of the retraction's identity.
+  defp missing(retraction, same, ctx) do
     time = ctx.time && Table.get(retraction, ctx.time)
-
-    same =
-      if id == nil, do: [], else: Enum.filter(held, &(Schema.identity(ctx.schema, &1) == id))
 
     if ctx.time != nil and same != [] and
          not Enum.any?(same, &same_time?(Table.get(&1, ctx.time), time)),
@@ -221,15 +291,16 @@ defmodule Macaw.Data.Table.Apply do
       schema: ctx.schema
     }
 
-    {chunks, touched} =
-      Enum.reduce(state.chunks, {[], state.touched}, fn chunk, {chunks, touched} ->
+    {chunks, touched, index} =
+      Enum.reduce(state.chunks, {[], state.touched, state.index}, fn chunk,
+                                                                     {chunks, touched, index} ->
         cond do
           not reaches?(chunk, r, ctx) ->
-            {[chunk | chunks], touched}
+            {[chunk | chunks], touched, index}
 
           # Replaced outright: its slot holds exactly the replacement's rows, inserted next.
           whole?(chunk, r, ctx) ->
-            {chunks, touched}
+            {chunks, touched, unindexed(index, chunk, ctx)}
 
           settled?(chunk, ctx) ->
             # The predicate reads the base on read; the side chunk, in memory and inserted
@@ -239,20 +310,33 @@ defmodule Macaw.Data.Table.Apply do
             predicates = delta.predicates ++ [predicate]
             changed = Chunk.with_delta(chunk, %{delta | predicates: predicates, side: side})
 
-            {[changed | chunks], MapSet.put(touched, Chunk.id(chunk))}
+            {[changed | chunks], MapSet.put(touched, Chunk.id(chunk)), index}
 
           true ->
-            rows =
-              for {row, _} <- Chunk.read(chunk),
-                  not Delta.matches?(row, predicate, ctx.time),
-                  do: row
+            {gone, rows} =
+              chunk
+              |> Chunk.read()
+              |> Enum.map(&elem(&1, 0))
+              |> Enum.split_with(&Delta.matches?(&1, predicate, ctx.time))
 
-            {rewritten(chunk, rows, ctx) ++ chunks, touched}
+            index = Enum.reduce(gone, index, &forget(&2, &1, Chunk.id(chunk), ctx))
+            {rewritten(chunk, rows, ctx) ++ chunks, touched, index}
         end
       end)
 
-    %{state | chunks: Enum.reverse(chunks), touched: touched}
+    %{state | chunks: Enum.reverse(chunks), touched: touched, index: index}
   end
+
+  # The index without a chunk's rows, or one row of a chunk.
+  defp unindexed(nil, _chunk, _ctx), do: nil
+
+  defp unindexed(index, chunk, ctx),
+    do: Identity.remove(index, chunk, ctx.identity, 0, Chunk.size(chunk))
+
+  defp forget(nil, _row, _id, _ctx), do: nil
+
+  defp forget(index, row, id, ctx),
+    do: Identity.delete(index, Identity.row_key(ctx.identity, row), id)
 
   defp identities(nil), do: nil
   defp identities(ids), do: Enum.map(ids, &spelled/1)
@@ -389,7 +473,7 @@ defmodule Macaw.Data.Table.Apply do
     k = Enum.find_index(state.chunks, &(last_key([&1], ctx) > key(row, ctx)))
     chunk = Enum.at(state.chunks, k)
     rows = for({held, _} <- Chunk.read(chunk), do: held) ++ [row]
-    rewrite(state, k, chunk, ordered(rows, ctx), ctx)
+    state |> rewrite(k, chunk, ordered(rows, ctx), ctx) |> index(row, Chunk.id(chunk), ctx)
   end
 
   # The order key of the last held row, nothing held before everything: read from the
@@ -560,17 +644,17 @@ defmodule Macaw.Data.Table.Apply do
         chunks -> {Enum.drop(chunks, -1), [List.last(chunks)]}
       end
 
-    {laid, next} =
+    {laid, next, state} =
       case {ctx.origin, last} do
         {nil, []} ->
-          {lay(rows, [], ctx), state.next}
+          {lay(rows, [], ctx), state.next, state}
 
         # Without an origin the chunks are aligned from the first row, each named by its
         # digest: the last one filled to a whole chunk, the rest laid after it.
         {nil, [chunk]} ->
           {into, after_} = Enum.split(rows, max(Table.chunk_rows() - Chunk.size(chunk), 0))
           filled = fill(chunk, into, inserted, ctx)
-          {[%{filled | id: Chunk.digest(filled)} | lay(after_, [], ctx)], state.next}
+          {[%{filled | id: Chunk.digest(filled)} | lay(after_, [], ctx)], state.next, state}
 
         {origin, last} ->
           start =
@@ -582,12 +666,26 @@ defmodule Macaw.Data.Table.Apply do
           room = if last == [], do: 0, else: max(start + Table.chunk_rows() - state.next, 0)
           {into, after_} = Enum.split(rows, room)
           head = for chunk <- last, do: fill(chunk, into, inserted, ctx)
-
-          {head ++ lay(after_, [origin: Map.put(origin, :offset, state.next + length(into))], ctx),
-           state.next + length(rows)}
+          new = lay(after_, [origin: Map.put(origin, :offset, state.next + length(into))], ctx)
+          state = state |> appended(head, into, ctx) |> appended(new, after_, ctx)
+          {head ++ new, state.next + length(rows), state}
       end
 
     %{state | chunks: kept ++ laid, next: next}
+  end
+
+  # The rows appended indexed under the chunks they went to, in order: `into` the one chunk
+  # it filled, or laid in new chunks, each chunk's size the next run of them.
+  defp appended(%{index: nil} = state, _chunks, _rows, _ctx), do: state
+
+  defp appended(state, chunks, rows, ctx) do
+    {state, []} =
+      Enum.reduce(chunks, {state, rows}, fn chunk, {state, rows} ->
+        {mine, rest} = Enum.split(rows, Chunk.size(chunk))
+        {Enum.reduce(mine, state, &index(&2, &1, Chunk.id(chunk), ctx)), rest}
+      end)
+
+    state
   end
 
   # The last chunk with `rows` after its held rows: joined, or written again whole.

@@ -352,6 +352,73 @@ defmodule Macaw.Data.Table.Chunk do
 
   def written_from(%__MODULE__{}, _at, _rows, _packed), do: :repack
 
+  @doc false
+  # The chunk without its row `i` (macaw_data#324): each column's slots before and after it
+  # joined as they lie, nothing decoded, the same id, hashed once more. `{:ok, chunk}` only
+  # where every join is exactly what packing the rows left gives, so the chunk is the one
+  # `of_rows/3` builds of them: an int64 column always, since what is left is integers or
+  # missing; a float64, date, UTC or naive column of one precision while a value is left
+  # present, since packing none present picks another form. `:repack` for any other column,
+  # and for a chunk not packed from its own rows here (`written_from/4`).
+  @spec without(t(), non_neg_integer()) :: {:ok, t()} | :repack
+  def without(
+        %__MODULE__{delta: nil, fetch: nil, derivation: nil, digest: d, size: size} = chunk,
+        i
+      )
+      when is_binary(d) and is_integer(i) and i >= 0 and i < size do
+    columns =
+      Enum.reduce_while(chunk.header, %{}, fn {name, _type}, columns ->
+        case cut(chunk.columns[name], i, size) do
+          {:ok, column} -> {:cont, Map.put(columns, name, column)}
+          :repack -> {:halt, :repack}
+        end
+      end)
+
+    case columns do
+      :repack -> :repack
+      columns -> {:ok, build(chunk.header, columns, size - 1, chunk.id)}
+    end
+  end
+
+  def without(%__MODULE__{}, _i), do: :repack
+
+  defp cut({form, _, _} = column, i, n) when form in [:int64, :float64, :date],
+    do: column |> cut_out(i, n) |> exact()
+
+  defp cut({form, _, _, precision} = column, i, n)
+       when form in [:utc, :naive] and is_integer(precision),
+       do: column |> cut_out(i, n) |> exact()
+
+  defp cut(_column, _i, _n), do: :repack
+
+  defp cut_out(column, i, n),
+    do:
+      Column.concat([
+        {Column.slice(column, 0, i), i},
+        {Column.slice(column, i + 1, n - i - 1), n - i - 1}
+      ])
+
+  defp exact({:ok, {:int64, _data, _validity}} = cut), do: cut
+
+  defp exact({:ok, {_form, _data, validity}} = cut),
+    do: if(present?(validity), do: cut, else: :repack)
+
+  defp exact({:ok, {_form, _us, validity, precision}} = cut) when is_integer(precision),
+    do: if(present?(validity), do: cut, else: :repack)
+
+  defp exact(_general), do: :repack
+
+  # Whether a bitmap has a bit set: its padding bits are 0.
+  defp present?(validity), do: validity != <<0::size(bit_size(validity))>>
+
+  @doc false
+  # Where row `i` of the chunk as read is held: `{:base, i}` with no delta, else as its
+  # read view says. A cold chunk is fetched for it.
+  @spec ref(t(), non_neg_integer()) :: {:base | :side, non_neg_integer()}
+  def ref(%__MODULE__{delta: nil, fetch: nil}, i), do: {:base, i}
+  def ref(%__MODULE__{read: %{refs: refs}}, i), do: elem(refs, i)
+  def ref(%__MODULE__{} = chunk, i), do: chunk |> read() |> Enum.at(i) |> elem(1)
+
   # Nothing kept: the rows are the whole chunk, as packed.
   defp joined(_chunk, 0, added, _m), do: {:ok, added}
 

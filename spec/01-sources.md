@@ -1189,6 +1189,20 @@ So an update, even one that moves a row, is one increment.
 a retraction matches by identity and held window value, then by the fields it names, one copy per unit of weight: of two rows differing in one field exactly the named one, of two identical rows one; with no identity by the whole row; a row not held, one held only at another window value and one that can't tell rows apart are each recorded and change nothing
 ```
 
+**A retraction is found by its identity, not by a scan** (macaw_data#324). The holding keeps an index from each identity (§1.4) to the chunks holding a row of it. It is built once, from the identity columns where they lie, when a snapshot is taken, the holding starts or its fields change, and every change keeps it in step: a retraction, a replacement, an insertion, the oldest rows dropped for `limit`, and a trim (§4), which so also costs the rows of the chunks it drops. A holding laid in event time needs none, since a retraction's slot names its chunk (§1.1.4).
+- **A retraction naming its whole identity is a lookup.** It reads only the chunks the index names (with a chunk span, the chunk of its slot), and in each only the rows its identity columns hold it at: a number identity's int64 or float64 buffer is searched for the bytes the value packs as, any other column read value by value. The row is then cut from an open chunk's columns where they lie: int64 always, and float64, date, and UTC or naive times of one precision while a value is left. Any other column packs the rows left again. Either way the chunk is byte for byte the one packing them builds.
+- **So an increment costs its changes and the chunks they rewrite, never the rows held.** One of k changed rows costs k lookups and the chunks it writes again, each hashed again (§1.1.2) and so at most `chunk_rows/0` rows. One changed row of macaw_live's 2,500-row board costs under 40,000 reductions, and of a 250,000-row one under 100,000; the scan cost 464,533 and 19,153,331, about 76 a held row. Two holdings whose chunks hold the same rows cost the same, within 2,000, at 28,816 rows and at 250,000.
+- **What is matched is unchanged:** the same rows in the same order, so the same row is retracted, the same faults are recorded and the same chunks are built.
+- **Without an identity, the scan stays.** Under a schema that declares none, a retraction is matched by reading every row of the chunks it can be in: every chunk, or with a chunk span its slot's. So is a retraction that lacks a value for an identity field. There is nothing to look up. Telling a moved row from one not held, a fault's path, searches every chunk's identity columns under a chunk span, since a slot names only its own chunk.
+
+```test:push-retract-identity
+for generated holdings with no window field (a number identity, a number and a category, a category), with a number window laid in slots and one laid by row count, and with no identity, of one chunk and of more, and generated increments of retractions (whole rows, an identity alone, an identity as the float equal to it, one never held, a changed or moved row, none), replacements and insertions, capped and thinned holdings and a limit reached, every chunk drain/2 holds is byte for byte what reading every row builds, and its errors and unheld counts are the same; the index the holding keeps is the one built from what it holds, after every drain and every trim
+```
+
+```test:push-retract-cost
+one changed row of a board with a number identity, retracted by it and inserted again, drains in under 40,000 reductions at 2,500 rows and under 100,000 at 250,000; at 28,816 and 250,000 rows, whose chunks hold the same rows, the two counts differ by under 2,000
+```
+
 ```test:push-replace
 a replacement equals the row retractions and insertions it stands for on any held state; limited to identities it leaves the others in the range; to nil covers everything from from; a conflicting change inside the range, a row outside it and an overlapping replacement are recorded and not applied; retractions apply before replacements, insertions last
 ```

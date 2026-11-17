@@ -35,7 +35,9 @@ defmodule Macaw.Data.Source.Push do
     weight; then its `replace` ranges, everything held in each retracted; then its
     insertions. A change that can't be matched, or contradicts a replacement, is a fault
     in `errors`, never a guess; against a capped or reduced holding an unheld retraction
-    is counted in `ignored` instead.
+    is counted in `ignored` instead. A retraction naming its identity is a lookup
+    (macaw_data#324): the holding keeps an index from each identity to the chunks holding
+    it, so a drain costs its changes and the chunks they rewrite, never the rows held.
   - **Only at the held resolution** (spec/01 §4.3): an increment whose
     `served.resolution` differs from what is held is not merged, and `refetch/1` answers
     `{:resolution, held, given}`.
@@ -67,7 +69,7 @@ defmodule Macaw.Data.Source.Push do
   alias Macaw.Data.Source.{Description, Order}
   alias Macaw.Data.Source.Push.Changes
   alias Macaw.Data.Table.Chunk
-  alias Macaw.Data.Table.Origin
+  alias Macaw.Data.Table.{Identity, Origin}
 
   @tag :macaw_source
 
@@ -87,7 +89,8 @@ defmodule Macaw.Data.Source.Push do
     lateness: nil,
     chunk_span: nil,
     trimmed: nil,
-    drained: 0
+    drained: 0,
+    index: nil
   ]
 
   @typedoc "A buffered message: a snapshot, or an increment and its number."
@@ -108,7 +111,8 @@ defmodule Macaw.Data.Source.Push do
           lateness: Duration.t() | number() | nil,
           chunk_span: Duration.t() | number() | nil,
           trimmed: term(),
-          drained: non_neg_integer()
+          drained: non_neg_integer(),
+          index: {[String.t()], map()} | nil
         }
 
   @doc """
@@ -403,7 +407,17 @@ defmodule Macaw.Data.Source.Push do
             waiting = Map.reject(push.waiting, fn {seq, _d} -> seq <= p end)
             {claim, push} = claim(push, held)
             held = put_claim(held, claim)
-            push = %{push | held: held, position: p, waiting: waiting, refetch: nil, trimmed: nil}
+
+            push = %{
+              push
+              | held: held,
+                position: p,
+                waiting: waiting,
+                refetch: nil,
+                trimmed: nil,
+                index: index(held.rows, schema)
+            }
+
             advance(applied(push), describe)
 
           {:error, faults} ->
@@ -534,26 +548,30 @@ defmodule Macaw.Data.Source.Push do
     {claim, push} = claim(push, delivery)
     {delivery, push} = before_trimmed(push, delivery)
     {change, before, after_} = Changes.validate(delivery, rows, schema, bound: bound)
+    {fields, index} = indexed(push, held, old, schema)
 
-    {table, faults, unheld} =
-      Table.apply(
+    {table, faults, unheld, index} =
+      Table.apply_indexed(
         old,
         Map.merge(change, %{
           schema: schema,
           settled: claimed(push.held),
           thinned: thinned?(push.held)
-        })
+        }),
+        index
       )
 
     inserted = Enum.flat_map(change.replace, & &1.rows) ++ change.insert
     version = delivery.schema || held.schema
 
-    held =
+    {held, index} =
       case Schema.window_field(schema) do
         nil ->
           cut = max(Table.size(table) - push.limit, 0)
           served = %{held.served | capped: held.served.capped or cut > 0}
-          %{held | rows: Table.trim(table, cut), schema: version, served: served}
+
+          {%{held | rows: Table.trim(table, cut), schema: version, served: served},
+           dropped(index, table, fields, cut)}
 
         time ->
           held_to = window_to(held) || extreme(old, time, :latest)
@@ -567,7 +585,8 @@ defmodule Macaw.Data.Source.Push do
           from =
             window_from(held) || window_from(delivery) || extreme(table, time, :earliest)
 
-          %{held | rows: table, schema: version, served: %{held.served | window: [from, to]}}
+          {%{held | rows: table, schema: version, served: %{held.served | window: [from, to]}},
+           index}
       end
 
     # An increment answers as of its change, so its `stale` and its `note`, the line that
@@ -580,12 +599,65 @@ defmodule Macaw.Data.Source.Push do
     push = %{
       push
       | held: put_claim(held, claim),
-        errors: push.errors ++ before ++ faults ++ after_
+        errors: push.errors ++ before ++ faults ++ after_,
+        index: index && {fields, index}
     }
 
     if unheld > 0,
       do: Enum.reduce(1..unheld, push, fn _, push -> ignore(push, :unheld) end),
       else: push
+  end
+
+  # -- the identity index (spec/01 §4.2, macaw_data#324) -----------------------------------
+
+  # The index of a held table's rows by identity (`Macaw.Data.Table.Identity`), with the
+  # identity fields it is under: built once, from the identity columns where they lie, for
+  # a schema declaring an identity and a table laid by row count, whose chunks keep their
+  # ids. A table laid in event time finds a retraction's chunk by its slot, and one under
+  # no identity has none to look up: `nil`.
+  defp index(table, schema) do
+    case {Schema.identity(schema), Origin.windowed?(Table.origin(table))} do
+      {[], _windowed} -> nil
+      {_fields, true} -> nil
+      {fields, false} -> {fields, Identity.build(table, fields)}
+    end
+  end
+
+  # The index an increment is applied with, `{fields, index}`: the one kept, while it is
+  # of the table held under the schema's identity; else built for `table` (a holding
+  # started or held again under new fields), or none.
+  defp indexed(%{index: {fields, index}, held: %Delivery{rows: rows}}, _held, table, schema)
+       when rows === table do
+    if fields == Schema.identity(schema),
+      do: {fields, index},
+      else: unpacked(index(table, schema))
+  end
+
+  defp indexed(_push, _held, table, schema), do: unpacked(index(table, schema))
+
+  defp unpacked(nil), do: {[], nil}
+  defp unpacked({fields, index}), do: {fields, index}
+
+  # The index without the first `cut` rows of `table`, the oldest, which a trim drops:
+  # each run of them read from its chunk's identity columns. A cut past the rows held (a
+  # limit of 0 or below) drops them all.
+  defp dropped(nil, _table, _fields, _cut), do: nil
+  defp dropped(index, _table, _fields, 0), do: index
+
+  defp dropped(index, table, fields, cut) do
+    {index, _left} =
+      table
+      |> Table.chunks()
+      |> Enum.reduce_while({index, cut}, fn
+        _view, {index, 0} ->
+          {:halt, {index, 0}}
+
+        {chunk, first, count}, {index, left} ->
+          n = min(count, left)
+          {:cont, {Identity.remove(index, chunk, fields, first, n), left - n}}
+      end)
+
+    index
   end
 
   # -- the trimmed start (spec/01 §4, §4.2) -----------------------------------------------
@@ -614,6 +686,12 @@ defmodule Macaw.Data.Source.Push do
 
     rows = if dropped == 0, do: table, else: Table.trim(table, dropped)
 
+    index =
+      case push.index do
+        {fields, index} -> {fields, dropped(index, table, fields, dropped)}
+        nil -> nil
+      end
+
     window =
       case served.window do
         [held_from, to] -> [Window.latest(from, held_from), to]
@@ -622,7 +700,7 @@ defmodule Macaw.Data.Source.Push do
       end
 
     held = %{held | rows: rows, served: %{served | window: window}}
-    %{push | held: held, trimmed: Window.latest(push.trimmed, from)}
+    %{push | held: held, trimmed: Window.latest(push.trimmed, from), index: index}
   end
 
   # Every value of the run before `from`. The held rows are in the window field's order,
