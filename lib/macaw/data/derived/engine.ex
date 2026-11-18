@@ -40,7 +40,6 @@ defmodule Macaw.Data.Derived.Engine do
             sources: [],
             inputs: %{},
             ranks: %{},
-            order: [],
             readers: %{},
             functions: %{},
             compiled: %{},
@@ -54,7 +53,7 @@ defmodule Macaw.Data.Derived.Engine do
             idle_after: %{},
             source_schemas: %{},
             checked: %{},
-            marked: MapSet.new(),
+            marked: :gb_sets.empty(),
             due: nil,
             debounce: 250,
             run_opts: [],
@@ -236,7 +235,7 @@ defmodule Macaw.Data.Derived.Engine do
   end
 
   # Ranks: a derived source over sources alone is 0, any other one more than its greatest
-  # derived input. The pulse order is by rank, then path.
+  # derived input. The pulse order is by rank, then path: the marks are held so ordered.
   defp rank(engine) do
     ranks =
       Enum.reduce(Map.keys(engine.inputs), %{}, fn path, ranks -> rank_of(engine, path, ranks) end)
@@ -248,8 +247,7 @@ defmodule Macaw.Data.Derived.Engine do
         end)
       end)
 
-    order = Enum.sort_by(Map.keys(ranks), &{Map.fetch!(ranks, &1), &1})
-    %{engine | ranks: ranks, order: order, readers: readers}
+    %{engine | ranks: ranks, readers: readers}
   end
 
   defp rank_of(engine, path, ranks) do
@@ -360,9 +358,17 @@ defmodule Macaw.Data.Derived.Engine do
 
   defp mark_paths(engine, [], _now), do: engine
 
+  # The marks are held ordered as a pulse runs them, `{rank, path}` (macaw_data#346), so a
+  # pulse takes the next one and never walks the sources that are not marked.
   defp mark_paths(engine, paths, now) do
     due = engine.due || now + engine.debounce
-    %{engine | marked: Enum.into(paths, engine.marked), due: due}
+
+    marked =
+      Enum.reduce(paths, engine.marked, fn path, marked ->
+        :gb_sets.add_element({Map.fetch!(engine.ranks, path), path}, marked)
+      end)
+
+    %{engine | marked: marked, due: due}
   end
 
   @doc "The monotonic millisecond the next pulse is due, or `nil` (spec/02 §8.2)."
@@ -375,16 +381,24 @@ defmodule Macaw.Data.Derived.Engine do
   engine is returned as it is when no pulse is due.
   """
   @spec run(t(), integer()) :: t()
-  def run(%__MODULE__{due: due} = engine, now) when is_integer(due) and now >= due do
-    engine =
-      Enum.reduce(engine.order, engine, fn path, engine ->
-        if MapSet.member?(engine.marked, path), do: compute(engine, path, now), else: engine
-      end)
-
-    %{engine | marked: MapSet.new(), due: nil}
-  end
+  def run(%__MODULE__{due: due} = engine, now) when is_integer(due) and now >= due,
+    do: %{pulse(engine, now) | due: nil}
 
   def run(%__MODULE__{} = engine, _now), do: engine
+
+  # The lowest-ranked mark taken and run, until none is left (macaw_data#346): a pulse
+  # costs the sources it runs, never a walk of every derived source. A changed answer
+  # marks its readers, each of a greater rank, so each runs later in the pulse, and once.
+  defp pulse(engine, now) do
+    case :gb_sets.is_empty(engine.marked) do
+      true ->
+        engine
+
+      false ->
+        {{_rank, path}, marked} = :gb_sets.take_smallest(engine.marked)
+        %{engine | marked: marked} |> compute(path, now) |> pulse(now)
+    end
+  end
 
   # One source run: its inputs gathered and windowed, checked in context, called bounded,
   # its answer held to its schema. A changed answer marks its readers.
