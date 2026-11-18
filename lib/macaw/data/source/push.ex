@@ -934,25 +934,17 @@ defmodule Macaw.Data.Source.Push do
 
   # What `newest/1` (`:latest`) or `earliest/1` (`:earliest`) answers over the held
   # table's window column, read from its positions (macaw_data#204): the first value at
-  # the latest or earliest position. A time column's instants are read where they lie
-  # (`Chunk.instants/4`, on the scale `Window.compare/2` compares on) and a number
-  # column's values as they are, so no row is made and no value is compared twice; the
-  # one value found is read from its chunk. Every value of either column shares one
-  # scale, so the fold compares every pair and keeps the first of equals, as this does.
+  # the latest or earliest position. A time or number column's extent is read where its
+  # buffers lie (`Table.extent/2`, by instant or by number, the first of equals, as the
+  # fold keeps it; macaw_data#343), so no row is made and no list of its positions built.
   # A column of another type is folded as it was.
   defp extreme(table, name, which) do
     case Table.column_type(table, name) do
       type when type in [:time, :number] ->
-        found =
-          table
-          |> Table.chunks()
-          |> Enum.reduce(nil, fn {chunk, first, count}, found ->
-            chunk |> positions(name, type, first, count) |> best(0, {chunk, first}, found, which)
-          end)
-
-        case found do
+        case Table.extent(table, name) do
           nil -> nil
-          {_p, {chunk, first}, i} -> Chunk.at(chunk, name, first + i)
+          {least, _greatest} when which == :earliest -> least
+          {_least, greatest} -> greatest
         end
 
       _other ->
@@ -960,20 +952,4 @@ defmodule Macaw.Data.Source.Push do
         if which == :latest, do: newest(values), else: earliest(values)
     end
   end
-
-  defp positions(chunk, name, :time, first, count), do: Chunk.instants(chunk, name, first, count)
-  defp positions(chunk, name, :number, first, count), do: Chunk.values(chunk, name, first, count)
-
-  # The first position past `found` in a run's positions, with where it lies.
-  defp best([], _i, _run, found, _which), do: found
-  defp best([nil | rest], i, run, found, which), do: best(rest, i + 1, run, found, which)
-  defp best([p | rest], i, run, nil, which), do: best(rest, i + 1, run, {p, run, i}, which)
-
-  defp best([p | rest], i, run, {b, _, _}, :latest) when p > b,
-    do: best(rest, i + 1, run, {p, run, i}, :latest)
-
-  defp best([p | rest], i, run, {b, _, _}, :earliest) when p < b,
-    do: best(rest, i + 1, run, {p, run, i}, :earliest)
-
-  defp best([_p | rest], i, run, found, which), do: best(rest, i + 1, run, found, which)
 end

@@ -356,12 +356,14 @@ defmodule Macaw.Data.Source.Static do
     type
   end
 
+  # A value missing from an identity column is a validity bit unset: counted where the
+  # bits lie, no value decoded (macaw_data#343).
   defp identities(table, schema) do
     names = Table.names(table)
 
     for field <- Schema.identity(schema),
         name = Enum.find(names, &(to_string(&1) == field)),
-        name == nil or Enum.any?(Table.column(table, name), &is_nil/1),
+        name == nil or Table.count_valid(table, name) < Table.size(table),
         do: {[:rows, field], :no_identity}
   end
 

@@ -16,7 +16,7 @@ defmodule Macaw.Data.Table.Delta do
   @type predicate :: %{
           from: term(),
           to: term(),
-          identities: [term()] | nil,
+          identities: MapSet.t() | nil,
           schema: Schema.t() | nil
         }
 
@@ -53,10 +53,13 @@ defmodule Macaw.Data.Table.Delta do
 
   @doc false
   # Whether a row lies in a replacement's scope (spec/01 §4.2): in its range, a row with no
-  # window value only in a range open at both ends, and among its identities.
+  # window value only in a range open at both ends, and among its identities, a set built
+  # with the predicate, so a row's test costs one lookup however many it names
+  # (macaw_data#343).
   @spec matches?(map(), predicate(), term()) :: boolean()
   def matches?(row, %{identities: ids, schema: schema} = p, window) do
-    in_range?(row, p, window) and (ids == nil or Schema.identity(schema, row) in ids)
+    in_range?(row, p, window) and
+      (ids == nil or MapSet.member?(ids, Schema.identity(schema, row)))
   end
 
   defp in_range?(_row, %{from: nil, to: nil}, _window), do: true

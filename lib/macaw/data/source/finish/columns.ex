@@ -66,6 +66,32 @@ defmodule Macaw.Data.Source.Finish.Columns do
     end
   end
 
+  @doc false
+  # Whether a table is sorted by column `name` and every chunk packs it in a form `from`
+  # and `to` compare with as it lies, so a test monotone in the value over that order can
+  # be bisected (`first_past/4`): the condition `within/3` searches under.
+  @spec searchable?(Table.t(), Table.name(), term(), term()) :: boolean()
+  def searchable?(table, name, from, to) do
+    Table.sorted(table) == name and
+      Enum.all?(Table.chunks(table), fn {chunk, first, count} ->
+        bounds_of?(kind(storage(chunk, name, first, count)), from, to)
+      end)
+  end
+
+  @doc false
+  # The first row index from `low` at which `past?` holds over a `searchable?/4` column,
+  # missing values last, `past?` false before it and true from it: `Table.size/1` when it
+  # never holds. Each step reads one value.
+  @spec first_past(Table.t(), Table.name(), non_neg_integer(), (term() -> boolean())) ::
+          non_neg_integer()
+  def first_past(table, name, low, past?),
+    do: bisect(Table.chunks(table), name, past?, low, Table.size(table))
+
+  @doc false
+  # Column `name`'s value at row `i` of the table, read from its chunk alone.
+  @spec at(Table.t(), Table.name(), non_neg_integer()) :: term()
+  def at(table, name, i), do: value_at(Table.chunks(table), name, i)
+
   # A view's column storage, as read.
   defp storage(chunk, name, first, count), do: Chunk.storage(chunk, name, first, count)
 
@@ -305,6 +331,113 @@ defmodule Macaw.Data.Source.Finish.Columns do
   end
 
   # -- :budget ------------------------------------------------------------------------------
+
+  @doc false
+  # The table's rows grouped by their values of `fields` (macaw_data#343), each group its
+  # rows' indexes ascending, the groups in the order `Enum.group_by/3` of the rows' lists
+  # of values and `Map.values/1` give them: two rows in one group exactly when
+  # every field's value is the same term, as grouping their decoded values tells them. A
+  # dictionary column is read by its codes where they lie, each chunk's codes grouped and
+  # named by its dictionary once, so no value of a row is decoded; a column in any other
+  # form is read a chunk's run at a time, and a field the table lacks is `nil` throughout.
+  @spec groups(Table.t(), [Table.name()]) :: [[non_neg_integer(), ...]]
+  def groups(table, fields) do
+    views = Table.chunks(table)
+    n = length(views)
+
+    columns =
+      Enum.map(fields, fn field ->
+        case column(table, field) do
+          nil -> {nil, List.duplicate(nil, n)}
+          name -> {name, Table.packed(table, name)}
+        end
+      end)
+
+    pieces = columns |> Enum.map(&elem(&1, 1)) |> Enum.zip_with(& &1)
+    pieces = if pieces == [], do: List.duplicate([], n), else: pieces
+
+    {groups, _start} =
+      views
+      |> Enum.zip(pieces)
+      |> Enum.reduce({%{}, 0}, fn {{chunk, first, count}, run}, {groups, start} ->
+        readers =
+          Enum.zip_with(columns, run, fn {name, _pieces}, piece ->
+            reader(chunk, name, first, count, piece)
+          end)
+
+        groups =
+          readers
+          |> coded(0, count, start, %{})
+          |> Enum.reduce(groups, fn {codes, indexes}, groups ->
+            Map.update(groups, named(readers, codes), [indexes], &[indexes | &1])
+          end)
+
+        {groups, start + count}
+      end)
+
+    for {_key, runs} <- groups,
+        do: runs |> Enum.reverse() |> Enum.flat_map(&Enum.reverse/1)
+  end
+
+  # How a run's values of one field are read: a dictionary's codes and validity where they
+  # lie, from the piece's offset, and its strings by code; else the run's values; else
+  # none.
+  defp reader(_chunk, nil, _first, _count, _piece), do: :none
+
+  defp reader(
+         _chunk,
+         _name,
+         _first,
+         _count,
+         {{:dictionary, codes, validity, dictionary, nil}, offset, _n}
+       ),
+       do:
+         {:codes, codes, validity, offset,
+          dictionary |> Column.dictionary_strings() |> List.to_tuple()}
+
+  defp reader(chunk, name, first, count, _piece),
+    do: {:values, chunk |> Chunk.values(name, first, count) |> List.to_tuple()}
+
+  # Each row's codes, one a field (a lone field's code alone), grouped: the rows of each,
+  # their table indexes descending.
+  defp coded(_readers, i, count, _start, groups) when i >= count, do: groups
+
+  defp coded(readers, i, count, start, groups) do
+    codes =
+      case readers do
+        [reader] -> code(reader, i)
+        readers -> Enum.map(readers, &code(&1, i))
+      end
+
+    groups = Map.update(groups, codes, [start + i], &[start + i | &1])
+    coded(readers, i + 1, count, start, groups)
+  end
+
+  defp code(:none, _i), do: nil
+
+  defp code({:codes, codes, validity, offset, _strings}, i) do
+    at = offset + i
+
+    if Bitmap.at(validity, at) == 1 do
+      skip = at * 4
+      <<_::binary-size(^skip), code::little-32, _::binary>> = codes
+      {:code, code}
+    end
+  end
+
+  defp code({:values, values}, i), do: {:value, elem(values, i)}
+
+  # A group's codes as the values they stand for, a list of one a field: the key grouping
+  # the decoded values gives the group, so the groups come out in the same order.
+  defp named([reader], code), do: [value(reader, code)]
+  defp named(readers, codes), do: Enum.zip_with(readers, codes, &value/2)
+
+  defp value(_reader, nil), do: nil
+
+  defp value({:codes, _codes, _validity, _offset, strings}, {:code, code}),
+    do: elem(strings, code)
+
+  defp value({:values, _values}, {:value, value}), do: value
 
   @doc false
   # One series of a table as a budget's reducer reads it (macaw_data#146): a table of the

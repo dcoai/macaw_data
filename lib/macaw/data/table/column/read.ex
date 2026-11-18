@@ -525,10 +525,59 @@ defmodule Macaw.Data.Table.Column.Read do
   # The least and greatest present slots of a buffer of `kind` and where each lies first:
   # `{lo, lo_i, hi, hi_i}`, or `nil` with none. Each loop matches its buffer by itself,
   # carrying the extremes as arguments, so a slot costs no term but a float's own, and
-  # that only where it is a new extreme.
-  defp extremes(:int64, data, validity, i), do: int64s(data, validity, i, nil, 0, nil, 0)
-  defp extremes(:int32, data, validity, i), do: int32s(data, validity, i, nil, 0, nil, 0)
-  defp extremes(:float64, data, validity, i), do: float64s(data, validity, i, nil, 0, nil, 0)
+  # that only where it is a new extreme. A run with every slot present, its validity bits
+  # counted a byte at a time, is read with no bit tested, a slot one call (macaw_data#343).
+  defp extremes(kind, data, validity, i) do
+    width = if kind == :int32, do: 4, else: 8
+    count = div(byte_size(data), width)
+
+    if count > 0 and Bitmap.count(validity, i, count) == count,
+      do: present(kind, data, i),
+      else: gapped(kind, data, validity, i)
+  end
+
+  defp gapped(:int64, data, validity, i), do: int64s(data, validity, i, nil, 0, nil, 0)
+  defp gapped(:int32, data, validity, i), do: int32s(data, validity, i, nil, 0, nil, 0)
+  defp gapped(:float64, data, validity, i), do: float64s(data, validity, i, nil, 0, nil, 0)
+
+  defp present(:int64, <<v::signed-little-64, rest::binary>>, i),
+    do: present_int64s(rest, i + 1, v, i, v, i)
+
+  defp present(:int32, <<v::signed-little-32, rest::binary>>, i),
+    do: present_int32s(rest, i + 1, v, i, v, i)
+
+  defp present(:float64, <<v::float-little-64, rest::binary>>, i),
+    do: present_float64s(rest, i + 1, v, i, v, i)
+
+  defp present_int64s(<<v::signed-little-64, rest::binary>>, i, lo, li, hi, hi_i) do
+    cond do
+      v < lo -> present_int64s(rest, i + 1, v, i, hi, hi_i)
+      v > hi -> present_int64s(rest, i + 1, lo, li, v, i)
+      true -> present_int64s(rest, i + 1, lo, li, hi, hi_i)
+    end
+  end
+
+  defp present_int64s(<<>>, _i, lo, li, hi, hi_i), do: {lo, li, hi, hi_i}
+
+  defp present_int32s(<<v::signed-little-32, rest::binary>>, i, lo, li, hi, hi_i) do
+    cond do
+      v < lo -> present_int32s(rest, i + 1, v, i, hi, hi_i)
+      v > hi -> present_int32s(rest, i + 1, lo, li, v, i)
+      true -> present_int32s(rest, i + 1, lo, li, hi, hi_i)
+    end
+  end
+
+  defp present_int32s(<<>>, _i, lo, li, hi, hi_i), do: {lo, li, hi, hi_i}
+
+  defp present_float64s(<<v::float-little-64, rest::binary>>, i, lo, li, hi, hi_i) do
+    cond do
+      v < lo -> present_float64s(rest, i + 1, v, i, hi, hi_i)
+      v > hi -> present_float64s(rest, i + 1, lo, li, v, i)
+      true -> present_float64s(rest, i + 1, lo, li, hi, hi_i)
+    end
+  end
+
+  defp present_float64s(<<>>, _i, lo, li, hi, hi_i), do: {lo, li, hi, hi_i}
 
   defp int64s(<<v::signed-little-64, rest::binary>>, validity, i, lo, li, hi, hi_i) do
     cond do

@@ -226,7 +226,7 @@ defmodule Macaw.Data.Test.ApplyReference do
   end
 
   defp identities(nil), do: nil
-  defp identities(ids), do: Enum.map(ids, &spelled/1)
+  defp identities(ids), do: MapSet.new(ids, &spelled/1)
 
   defp spelled(v) when is_atom(v) and not is_boolean(v) and v != nil, do: Atom.to_string(v)
   defp spelled(v), do: v

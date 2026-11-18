@@ -620,15 +620,31 @@ defmodule Macaw.Data.Table do
       (a.chunks == b.chunks or same_contents?(a, b))
   end
 
-  # Two tables of whole hashed chunks laid out alike, each chunk's columns in the table's
-  # order, are equal exactly when their chunks' content digests are (spec/01 §1.1.2):
-  # nothing is decoded. Any other pair compares its columns.
-  defp same_contents?(a, b) do
+  # Two tables whose views read the same runs of chunks of one content digest each are
+  # equal, whatever else differs about the chunks. Two of whole hashed chunks laid out
+  # alike, each chunk's columns in the table's order, are equal exactly when their chunks'
+  # content digests are (spec/01 §1.1.2); a chunk with a delta is hashed as it reads, so it
+  # is told apart by its digest as well (macaw_data#343). Nothing is decoded. Any other
+  # pair compares its columns.
+  defp same_contents?(a, b), do: same_runs?(a.chunks, b.chunks) or same_digests?(a, b)
+
+  defp same_digests?(a, b) do
     case {digests(a), digests(b)} do
       {{:ok, {counts, digests}}, {:ok, {counts, others}}} -> digests == others
       _other -> Enum.all?(a.names, &(column(a, &1) === column(b, &1)))
     end
   end
+
+  defp same_runs?([], []), do: true
+
+  defp same_runs?([{chunk, first, count} | views], [{other, first, count} | others]) do
+    digest = Chunk.digest(chunk)
+
+    is_binary(digest) and digest == Chunk.digest(other) and
+      Chunk.header(chunk) == Chunk.header(other) and same_runs?(views, others)
+  end
+
+  defp same_runs?(_views, _others), do: false
 
   defp digests(%__MODULE__{chunks: views} = table) do
     header = Reshape.header(table)
@@ -636,8 +652,8 @@ defmodule Macaw.Data.Table do
     Enum.reduce_while(views, {:ok, {[], []}}, fn {chunk, first, count}, {:ok, {counts, acc}} ->
       digest = Chunk.digest(chunk)
 
-      if first == 0 and count == Chunk.size(chunk) and not Chunk.delta?(chunk) and
-           is_binary(digest) and Chunk.header(chunk) == header,
+      if first == 0 and count == Chunk.size(chunk) and is_binary(digest) and
+           Chunk.header(chunk) == header,
          do: {:cont, {:ok, {[count | counts], [digest | acc]}}},
          else: {:halt, :general}
     end)

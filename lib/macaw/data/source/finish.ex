@@ -533,12 +533,17 @@ defmodule Macaw.Data.Source.Finish do
     n = size(form)
 
     groups =
-      case Enum.map(categories, &read(form, &1)) do
-        [] ->
+      case {categories, form} do
+        {[], _form} ->
           if n == 0, do: [], else: [Enum.to_list(0..(n - 1))]
 
-        columns ->
-          columns
+        # A table's series are grouped on its category columns' codes (macaw_data#343).
+        {categories, {:table, table}} ->
+          Columns.groups(table, categories)
+
+        {categories, form} ->
+          categories
+          |> Enum.map(&read(form, &1))
           |> Enum.zip_with(& &1)
           |> Enum.with_index()
           |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))

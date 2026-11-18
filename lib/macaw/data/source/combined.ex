@@ -84,6 +84,7 @@ defmodule Macaw.Data.Source.Combined do
 
   alias Macaw.Data.{Delivery, Fault, Schema, Source, Table, Unit, Window}
   alias Macaw.Data.Source.{Description, Request}
+  alias Macaw.Data.Source.Finish.Columns
   alias Macaw.Data.Table.Subset
 
   @enforce_keys [:parts]
@@ -503,20 +504,24 @@ defmodule Macaw.Data.Source.Combined do
   defp seam(%Delivery{rows: %Table{} = table} = delivery, time, from, upper, step, _i) do
     keep? = keeper(from, upper, step)
     name = Enum.find(Table.names(table), &(spelled(&1) == spelled(time)))
-    values = if name, do: Table.column(table, name), else: []
-    kept = for {v, i} <- Enum.with_index(values), keep?.(v), do: i
-    reached = reached(delivery, values, keep?, {from, upper})
+    {kept, reached} = kept_times(table, name, delivery, keep?, {from, upper})
 
     case kept do
+      {_first, 0} ->
+        {:ok, {:table, Table.slice(table, 0, 0)}, reached}
+
+      {first, count} ->
+        {:ok, {:table, Table.slice(table, first, count)}, reached}
+
       [] ->
         {:ok, {:table, Table.slice(table, 0, 0)}, reached}
 
-      [first | _] ->
-        last = List.last(kept)
+      [first | _] = indexes ->
+        last = List.last(indexes)
 
-        if last - first + 1 == length(kept),
-          do: {:ok, {:table, Table.slice(table, first, length(kept))}, reached},
-          else: {:ok, {:table, Subset.at(Subset.ready(table), kept)}, reached}
+        if last - first + 1 == length(indexes),
+          do: {:ok, {:table, Table.slice(table, first, length(indexes))}, reached},
+          else: {:ok, {:table, Subset.at(Subset.ready(table), indexes)}, reached}
     end
   end
 
@@ -529,6 +534,68 @@ defmodule Macaw.Data.Source.Combined do
       {:ok, {:rows, kept}, reached}
     end
   end
+
+  # A table part's rows the window keeps, and the earliest time it reached (`reached/4`),
+  # its time column read where it lies (macaw_data#343): sorted by it, in a form the bounds
+  # compare with as it lies, the kept rows are one run, `{first, count}`, found by
+  # bisection, since every keeper holds from the first time at or after `from` up to a
+  # bound and no further, a missing time last; otherwise the column is folded value by
+  # value, no list of it made, into the ascending indexes kept.
+  defp kept_times(_table, nil, delivery, keep?, bounds),
+    do: {[], reached(delivery, [], keep?, bounds)}
+
+  defp kept_times(table, name, delivery, keep?, {from, {to, _inclusive}} = bounds) do
+    if Columns.searchable?(table, name, from, to),
+      do: searched(table, name, delivery, keep?, bounds),
+      else: folded(table, name, delivery, keep?, bounds)
+  end
+
+  defp searched(table, name, delivery, keep?, {from, upper}) do
+    lower =
+      if from == nil,
+        do: 0,
+        else: Columns.first_past(table, name, 0, &(&1 == nil or Window.compare(&1, from) != :lt))
+
+    past = Columns.first_past(table, name, lower, &(&1 == nil or not keep?.(&1)))
+
+    reached =
+      cond do
+        served_window?(delivery) ->
+          nil
+
+        past > lower ->
+          Columns.at(table, name, lower)
+
+        true ->
+          inside = keeper(from, upper, nil)
+          bound = Columns.first_past(table, name, lower, &(&1 == nil or not inside.(&1)))
+          if bound > lower, do: Columns.at(table, name, lower)
+      end
+
+    {{lower, past - lower}, reached}
+  end
+
+  # Unsorted, or in a form compared value by value: each time read once, in row order,
+  # the kept indexes and the earliest kept and earliest inside the bounds folded as
+  # `reached/4` folds them.
+  defp folded(table, name, delivery, keep?, {from, upper}) do
+    inside = keeper(from, upper, nil)
+
+    {_i, kept, earliest_kept, earliest_inside} =
+      Table.fold_column(table, name, {0, [], nil, nil}, fn time, {i, kept, ek, ei} ->
+        {kept, ek} =
+          if keep?.(time), do: {[i | kept], Window.earliest(ek, time)}, else: {kept, ek}
+
+        ei = if inside.(time), do: Window.earliest(ei, time), else: ei
+        {i + 1, kept, ek, ei}
+      end)
+
+    reached = if served_window?(delivery), do: nil, else: earliest_kept || earliest_inside
+    {Enum.reverse(kept), reached}
+  end
+
+  defp served_window?(%Delivery{served: %{window: [served, _to]}}), do: served != nil
+  defp served_window?(_delivery), do: false
 
   # Where a part stating no served window served from, out of its rows' `times`: its
   # earliest the window kept, spaced or not, since a row dropped for the spacing was still
