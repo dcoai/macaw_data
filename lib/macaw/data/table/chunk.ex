@@ -18,6 +18,7 @@ defmodule Macaw.Data.Table.Chunk do
   (`Macaw.Data.Table.chunks/1`); a chunk itself is always whole.
   """
 
+  alias Macaw.Data.Table.Bitmap
   alias Macaw.Data.Table.Column
   alias Macaw.Data.Table.Column.Append
   alias Macaw.Data.Table.Delta
@@ -346,60 +347,136 @@ defmodule Macaw.Data.Table.Chunk do
   def written_from(%__MODULE__{}, _at, _rows, _packed), do: :repack
 
   @doc false
-  # The chunk without its row `i` (macaw_data#324): each column's slots before and after it
-  # joined as they lie, nothing decoded, the same id, hashed once more. `{:ok, chunk}` only
-  # where every join is exactly what packing the rows left gives, so the chunk is the one
-  # `of_rows/3` builds of them: an int64 column always, since what is left is integers or
-  # missing; a float64, date, UTC or naive column of one precision while a value is left
-  # present, since packing none present picks another form. `:repack` for any other column,
-  # and for a chunk not packed from its own rows here (`written_from/4`).
-  @spec without(t(), non_neg_integer()) :: {:ok, t()} | :repack
-  def without(
+  # The chunk without its rows at `gone` (macaw_data#342), every withdrawal of a drain
+  # cut at once: each column's kept slots gathered as they lie, nothing decoded, the same
+  # id, hashed once. `{:ok, chunk}` only where every gather is exactly what packing the
+  # rows left gives, so the chunk is the one `of_rows/3` builds of them: int64 always;
+  # float64, date, and UTC or naive of one precision, and a bool category, while a value
+  # is left present; text always (what is left of valid UTF-8 is valid); a dictionary
+  # with no booleans beside it, its codes renumbered in the order the kept values first
+  # appear and its strings those they name. `:repack` for any other column, for no row
+  # left, and for a chunk not packed from its own rows here (`written_from/4`).
+  @spec without_rows(t(), [non_neg_integer()]) :: {:ok, t()} | :repack
+  def without_rows(
         %__MODULE__{delta: nil, fetch: nil, derivation: nil, digest: d, size: size} = chunk,
-        i
+        gone
       )
-      when is_binary(d) and is_integer(i) and i >= 0 and i < size do
-    columns =
-      Enum.reduce_while(chunk.header, %{}, fn {name, _type}, columns ->
-        case cut(chunk.columns[name], i, size) do
-          {:ok, column} -> {:cont, Map.put(columns, name, column)}
-          :repack -> {:halt, :repack}
-        end
-      end)
+      when is_binary(d) do
+    case kept_runs(gone |> Enum.uniq() |> Enum.sort(), size) do
+      {[], 0} ->
+        :repack
 
-    case columns do
-      :repack -> :repack
-      columns -> {:ok, build(chunk.header, columns, size - 1, chunk.id)}
+      {runs, n} ->
+        case kept_columns(chunk.header, chunk.columns, runs) do
+          {:ok, columns} -> {:ok, build(chunk.header, columns, n, chunk.id)}
+          :repack -> :repack
+        end
     end
   end
 
-  def without(%__MODULE__{}, _i), do: :repack
+  def without_rows(%__MODULE__{}, _gone), do: :repack
 
-  defp cut({form, _, _} = column, i, n) when form in [:int64, :float64, :date],
-    do: column |> cut_out(i, n) |> exact()
+  # The runs of slots `0..size - 1` left without the ascending `gone`, each `{first, n}`
+  # with `n > 0`, and how many slots they hold: found from `gone` alone.
+  defp kept_runs(gone, size) do
+    {runs, from} =
+      Enum.reduce(gone, {[], 0}, fn i, {runs, from} ->
+        if i > from, do: {[{from, i - from} | runs], i + 1}, else: {runs, i + 1}
+      end)
 
-  defp cut({form, _, _, precision} = column, i, n)
+    runs = if size > from, do: [{from, size - from} | runs], else: runs
+    runs = Enum.reverse(runs)
+    {runs, Enum.reduce(runs, 0, fn {_first, n}, sum -> sum + n end)}
+  end
+
+  # Every column of `header` kept at `runs`, or `:repack` at the first that can't be.
+  defp kept_columns(header, columns, runs) do
+    Enum.reduce_while(header, {:ok, %{}}, fn {name, _type}, {:ok, kept} ->
+      case kept(Map.fetch!(columns, name), runs) do
+        {:ok, column} -> {:cont, {:ok, Map.put(kept, name, column)}}
+        :repack -> {:halt, :repack}
+      end
+    end)
+  end
+
+  # A fixed-width column's runs sliced and joined as they lie, as a single cut was
+  # (macaw_data#324); any other gathered from the kept slots.
+  defp kept({:int64, _, _} = column, runs) do
+    case joined_runs(column, runs) do
+      {:ok, _column} = kept -> kept
+      :general -> :repack
+    end
+  end
+
+  defp kept({form, _, _} = column, runs) when form in [:float64, :date],
+    do: column |> joined_runs(runs) |> present()
+
+  defp kept({:bool, _, _} = column, runs),
+    do: {:ok, Column.gather(column, slots(runs))} |> present()
+
+  defp kept({form, _, _, precision} = column, runs)
        when form in [:utc, :naive] and is_integer(precision),
-       do: column |> cut_out(i, n) |> exact()
+       do: column |> joined_runs(runs) |> present()
 
-  defp cut(_column, _i, _n), do: :repack
+  defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather(column, slots(runs))}
 
-  defp cut_out(column, i, n),
-    do:
-      Column.concat([
-        {Column.slice(column, 0, i), i},
-        {Column.slice(column, i + 1, n - i - 1), n - i - 1}
-      ])
+  defp kept({:dictionary, _, _, _, nil} = column, runs),
+    do: column |> Column.gather(slots(runs)) |> renumbered()
 
-  defp exact({:ok, {:int64, _data, _validity}} = cut), do: cut
+  defp kept(_column, _runs), do: :repack
 
-  defp exact({:ok, {_form, _data, validity}} = cut),
-    do: if(present?(validity), do: cut, else: :repack)
+  defp joined_runs(column, [{first, n}]), do: {:ok, Column.slice(column, first, n)}
 
-  defp exact({:ok, {_form, _us, validity, precision}} = cut) when is_integer(precision),
-    do: if(present?(validity), do: cut, else: :repack)
+  defp joined_runs(column, runs),
+    do: Column.concat(for {first, n} <- runs, do: {Column.slice(column, first, n), n})
 
-  defp exact(_general), do: :repack
+  defp slots(runs), do: Enum.flat_map(runs, fn {first, n} -> first..(first + n - 1)//1 end)
+
+  defp present({:ok, {_form, _data, validity}} = kept),
+    do: if(present?(validity), do: kept, else: :repack)
+
+  defp present({:ok, {_form, _us, validity, _precision}} = kept),
+    do: if(present?(validity), do: kept, else: :repack)
+
+  defp present(_general), do: :repack
+
+  # A gathered dictionary as packing its values builds it: each present slot's code the
+  # order its string first appears among the kept, a missing slot's 0, the dictionary the
+  # strings named, in that order.
+  defp renumbered({:dictionary, codes, validity, dictionary, nil}) do
+    strings = dictionary |> Column.dictionary_strings() |> List.to_tuple()
+    n = div(byte_size(codes), 4)
+
+    {codes, _seen, named, _next} =
+      Enum.reduce(0..(n - 1)//1, {[], %{}, [], 0}, fn i, {out, seen, named, next} ->
+        <<_::binary-size(^i * 4), code::little-32, _::binary>> = codes
+
+        cond do
+          Bitmap.at(validity, i) == 0 ->
+            {[<<0::32>> | out], seen, named, next}
+
+          is_map_key(seen, code) ->
+            {[<<seen[code]::little-32>> | out], seen, named, next}
+
+          true ->
+            {[<<next::little-32>> | out], Map.put(seen, code, next), [code | named], next + 1}
+        end
+      end)
+
+    {offsets, data, _at} =
+      named
+      |> Enum.reverse()
+      |> Enum.reduce({[<<0::32>>], [], 0}, fn code, {offsets, data, at} ->
+        s = elem(strings, code)
+        at = at + byte_size(s)
+        {[<<at::signed-little-32>> | offsets], [s | data], at}
+      end)
+
+    dictionary =
+      {IO.iodata_to_binary(Enum.reverse(offsets)), IO.iodata_to_binary(Enum.reverse(data))}
+
+    {:ok, {:dictionary, IO.iodata_to_binary(Enum.reverse(codes)), validity, dictionary, nil}}
+  end
 
   # Whether a bitmap has a bit set: its padding bits are 0.
   defp present?(validity), do: validity != <<0::size(bit_size(validity))>>
@@ -521,19 +598,49 @@ defmodule Macaw.Data.Table.Chunk do
 
   def with_delta(%__MODULE__{} = chunk, delta) do
     state = %{chunk | delta: delta, read: nil, base_digest: base_version(chunk)}
-    {rows, refs} = state |> read_base() |> Enum.unzip()
-    {:ok, read} = pack(chunk.header, rows)
-    size = length(rows)
+
+    case deleted_only(state, delta) do
+      {:ok, read, refs} ->
+        read_as(state, read, refs)
+
+      :read ->
+        {rows, refs} = state |> read_base() |> Enum.unzip()
+        {:ok, read} = pack(chunk.header, rows)
+        read_as(state, read, refs)
+    end
+  end
+
+  defp read_as(state, read, refs) do
+    size = length(refs)
 
     digest =
       Digest.digest(
-        chunk.header,
+        state.header,
         size,
-        for({name, _} <- chunk.header, do: [fn -> {read[name], size} end])
+        for({name, _} <- state.header, do: [fn -> {read[name], size} end])
       )
 
     %{state | size: size, digest: digest, read: %{columns: read, refs: List.to_tuple(refs)}}
   end
+
+  # A delta that only deletes base rows reads as the base's other rows in their order
+  # (macaw_data#342): each column's kept slots gathered where they lie, where that is
+  # exactly what packing the rows gives (`without_rows/2`), so nothing is decoded; `:read`
+  # for any other delta, or a column the gather can't keep exact.
+  defp deleted_only(state, %Delta{predicates: [], side: [], deleted: deleted}) do
+    case kept_runs(deleted |> MapSet.to_list() |> Enum.sort(), state.base_rows) do
+      {[], 0} ->
+        :read
+
+      {runs, _n} ->
+        case kept_columns(state.header, base(state), runs) do
+          {:ok, columns} -> {:ok, columns, Enum.map(slots(runs), &{:base, &1})}
+          :repack -> :read
+        end
+    end
+  end
+
+  defp deleted_only(_state, _delta), do: :read
 
   @doc false
   # The chunk in memory: a cold chunk's base fetched once, and its size and digest

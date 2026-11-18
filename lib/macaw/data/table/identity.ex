@@ -175,7 +175,9 @@ defmodule Macaw.Data.Table.Identity do
   # The rows of `chunk`, as read, whose key under `fields` is `key`: their indexes, in
   # order. One identity field of the int64 form, or of the float64 form, is searched in its
   # buffer as it lies for the eight bytes the key packs as (both zeros for a zero), each
-  # hit on a slot's boundary and present; any other, and several fields, by their values.
+  # hit on a slot's boundary and present; one of a dictionary with no booleans beside it,
+  # for the four bytes of the key's code, looked up once in its strings (macaw_data#342);
+  # any other, and several fields, by their values.
   @spec find(Chunk.t(), [term()], key()) :: [non_neg_integer()]
   def find(chunk, fields, key) do
     size = Chunk.size(chunk)
@@ -185,6 +187,13 @@ defmodule Macaw.Data.Table.Identity do
         case patterns(form, key) do
           :scan -> scan(chunk, fields, key, size)
           patterns -> patterns |> Enum.flat_map(&hits(data, &1, validity, 0)) |> Enum.sort()
+        end
+
+      {[_one], {:dictionary, codes, validity, dictionary, nil}} ->
+        case is_binary(key) &&
+               Enum.find_index(Column.dictionary_strings(dictionary), &(&1 == key)) do
+          code when is_integer(code) -> coded(codes, <<code::little-32>>, validity, 0)
+          _none -> []
         end
 
       _other ->
@@ -223,6 +232,24 @@ defmodule Macaw.Data.Table.Identity do
       {at, 8} ->
         next = (div(at, 8) + 1) * 8
         if next < byte_size(data), do: hits(data, pattern, validity, next), else: []
+    end
+  end
+
+  # Each slot of a dictionary's int32 codes holding `pattern`: a match on a slot's boundary
+  # whose slot is present (a missing slot holds code 0).
+  defp coded(codes, pattern, validity, from) do
+    case :binary.match(codes, pattern, scope: {from, byte_size(codes) - from}) do
+      :nomatch ->
+        []
+
+      {at, 4} when rem(at, 4) == 0 ->
+        i = div(at, 4)
+        rest = coded(codes, pattern, validity, at + 4)
+        if Bitmap.at(validity, i) == 1, do: [i | rest], else: rest
+
+      {at, 4} ->
+        next = (div(at, 4) + 1) * 4
+        if next < byte_size(codes), do: coded(codes, pattern, validity, next), else: []
     end
   end
 
