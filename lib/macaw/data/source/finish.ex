@@ -619,14 +619,20 @@ defmodule Macaw.Data.Source.Finish do
     y = Map.fetch!(ys, field)
     xs = if x, do: Enum.map(series, &elem(x, &1)), else: Enum.to_list(0..(length(series) - 1)//1)
 
-    table =
-      Table.new!([
-        {"x", :number, xs},
-        {"y", :term, Enum.map(series, &elem(y, &1))},
-        {"i", :number, series}
-      ])
+    reduce_series(series_table(xs, Enum.map(series, &elem(y, &1)), series), field, node, method)
+  end
 
-    reduce_series(table, field, node, method)
+  # A series read by value as the reducer's table: its readings a number column
+  # (macaw_data#363), so the reducer reads them packed, as it reads a table's; readings
+  # that are not all numbers a column of terms, which the reducer faults on as it did.
+  defp series_table(xs, ys, series) do
+    case Table.new([{"x", :number, xs}, {"y", :number, ys}, {"i", :number, series}]) do
+      {:ok, table} ->
+        table
+
+      {:error, _faults} ->
+        Table.new!([{"x", :number, xs}, {"y", :term, ys}, {"i", :number, series}])
+    end
   end
 
   defp reduce_series(table, field, node, {module, _count, _per, _least}) do

@@ -338,8 +338,10 @@ defmodule Macaw.Data.Source.Finish.Columns do
   # of values and `Map.values/1` give them: two rows in one group exactly when
   # every field's value is the same term, as grouping their decoded values tells them. A
   # dictionary column is read by its codes where they lie, each chunk's codes grouped and
-  # named by its dictionary once, so no value of a row is decoded; a column in any other
-  # form is read a chunk's run at a time, and a field the table lacks is `nil` throughout.
+  # named by its dictionary once, a bool column by its bits and a text column by its
+  # offsets, each string a slice of its data keyed by its content (macaw_data#363), so no
+  # value of a row is decoded; a column in any other form is read a chunk's run at a time,
+  # and a field the table lacks is `nil` throughout.
   @spec groups(Table.t(), [Table.name()]) :: [[non_neg_integer(), ...]]
   def groups(table, fields) do
     views = Table.chunks(table)
@@ -395,11 +397,32 @@ defmodule Macaw.Data.Source.Finish.Columns do
          {:codes, codes, validity, offset,
           dictionary |> Column.dictionary_strings() |> List.to_tuple()}
 
+  defp reader(_chunk, _name, _first, _count, {{:bool, values, validity}, offset, _n}),
+    do: {:bool, values, validity, offset}
+
+  defp reader(_chunk, _name, _first, _count, {{:text, offsets, data, validity}, offset, _n}),
+    do: {:text, offsets, data, validity, offset}
+
   defp reader(chunk, name, first, count, _piece),
     do: {:values, chunk |> Chunk.values(name, first, count) |> List.to_tuple()}
 
   # Each row's codes, one a field (a lone field's code alone), grouped: the rows of each,
-  # their table indexes descending.
+  # their table indexes descending. A lone bool or text field is walked where it lies,
+  # its bits or its offsets read in order (macaw_data#363), the codes the same.
+  defp coded([{:bool, values, validity, offset}], 0, count, start, groups) do
+    {trues, falses, missing} = bits(values, validity, offset, count, start, 0, [], [], [])
+
+    groups
+    |> put_group({:bit, 1}, trues)
+    |> put_group({:bit, 0}, falses)
+    |> put_group(nil, missing)
+  end
+
+  defp coded([{:text, offsets, data, validity, offset}], 0, count, start, groups) do
+    all? = Bitmap.count(validity, offset, count) == count
+    strings({offsets, data, validity, all?, offset}, count, start, 0, groups)
+  end
+
   defp coded(_readers, i, count, _start, groups) when i >= count, do: groups
 
   defp coded(readers, i, count, start, groups) do
@@ -413,6 +436,42 @@ defmodule Macaw.Data.Source.Finish.Columns do
     coded(readers, i + 1, count, start, groups)
   end
 
+  # A bool run's rows by value: the trues, the falses and the missing, indexes descending.
+  defp bits(_values, _validity, _offset, count, _start, i, t, f, m) when i >= count,
+    do: {t, f, m}
+
+  defp bits(values, validity, offset, count, start, i, t, f, m) do
+    at = offset + i
+
+    case {Bitmap.at(validity, at), Bitmap.at(values, at)} do
+      {0, _bit} -> bits(values, validity, offset, count, start, i + 1, t, f, [start + i | m])
+      {1, 1} -> bits(values, validity, offset, count, start, i + 1, [start + i | t], f, m)
+      {1, 0} -> bits(values, validity, offset, count, start, i + 1, t, [start + i | f], m)
+    end
+  end
+
+  defp put_group(groups, _code, []), do: groups
+  defp put_group(groups, code, rows), do: Map.update(groups, code, rows, &(rows ++ &1))
+
+  # A text run's rows by string, each a slice of the data between two offsets.
+  defp strings(_text, count, _start, i, groups) when i >= count, do: groups
+
+  defp strings({offsets, data, validity, all?, offset} = text, count, start, i, groups) do
+    at = offset + i
+
+    code =
+      if all? or Bitmap.at(validity, at) == 1 do
+        skip = at * 4
+
+        <<_::binary-size(^skip), from::signed-little-32, to::signed-little-32, _::binary>> =
+          offsets
+
+        binary_part(data, from, to - from)
+      end
+
+    strings(text, count, start, i + 1, Map.update(groups, code, [start + i], &[start + i | &1]))
+  end
+
   defp code(:none, _i), do: nil
 
   defp code({:codes, codes, validity, offset, _strings}, i) do
@@ -422,6 +481,21 @@ defmodule Macaw.Data.Source.Finish.Columns do
       skip = at * 4
       <<_::binary-size(^skip), code::little-32, _::binary>> = codes
       {:code, code}
+    end
+  end
+
+  defp code({:bool, values, validity, offset}, i) do
+    at = offset + i
+    if Bitmap.at(validity, at) == 1, do: {:bit, Bitmap.at(values, at)}
+  end
+
+  defp code({:text, offsets, data, validity, offset}, i) do
+    at = offset + i
+
+    if Bitmap.at(validity, at) == 1 do
+      skip = at * 4
+      <<_::binary-size(^skip), from::signed-little-32, to::signed-little-32, _::binary>> = offsets
+      binary_part(data, from, to - from)
     end
   end
 
@@ -437,7 +511,9 @@ defmodule Macaw.Data.Source.Finish.Columns do
   defp value({:codes, _codes, _validity, _offset, strings}, {:code, code}),
     do: elem(strings, code)
 
-  defp value({:values, _values}, {:value, value}), do: value
+  defp value({:bool, _values, _validity, _offset}, {:bit, bit}), do: bit == 1
+  defp value({:text, _offsets, _data, _validity, _offset}, string), do: string
+  defp value(_reader, {:value, value}), do: value
 
   @doc false
   # One series of a table as a budget's reducer reads it (macaw_data#146): a table of the
