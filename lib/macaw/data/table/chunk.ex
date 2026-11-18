@@ -18,6 +18,7 @@ defmodule Macaw.Data.Table.Chunk do
   (`Macaw.Data.Table.chunks/1`); a chunk itself is always whole.
   """
 
+  alias Macaw.Data.Table.Bitmap
   alias Macaw.Data.Table.Column
   alias Macaw.Data.Table.Column.Append
   alias Macaw.Data.Table.Column.Splice
@@ -349,13 +350,19 @@ defmodule Macaw.Data.Table.Chunk do
   @doc false
   # The chunk without its rows at `gone` (macaw_data#342), every withdrawal of a drain
   # cut at once: each column's kept slots gathered as they lie, nothing decoded, the same
-  # id, hashed once. `{:ok, chunk}` only where every gather is exactly what packing the
-  # rows left gives, so the chunk is the one `of_rows/3` builds of them: int64 always;
-  # float64, date, and UTC or naive of one precision, and a bool category, while a value
-  # is left present; text always (what is left of valid UTF-8 is valid); a dictionary
-  # with no booleans beside it, its codes renumbered in the order the kept values first
-  # appear and its strings those they name. `:repack` for any other column, for no row
-  # left, and for a chunk not packed from its own rows here (`written_from/4`).
+  # id, hashed once. Each gather is taken to exactly what packing the rows left gives, so
+  # the chunk is the one `of_rows/3` builds of them (macaw_data#362): int64 always;
+  # float64, date and a bool category while a value is left present; text always (what
+  # is left of valid UTF-8 is valid), and binary, which is text once every string left
+  # is valid UTF-8; UTC, naive and zoned times, their precision the one every value left
+  # shares, else a byte a slot, a zoned column's zones renumbered in the order the kept
+  # values first appear and UTC once only UTC is left, and a column of no time left the
+  # UTC one packing gives; a dictionary, its codes renumbered so and its strings those
+  # they name, its booleans kept while one is left; a color's terms renumbered so; a
+  # point's coordinates as a number column's while each is int64, or float64 with a value
+  # left; and a list, whose values are as given, packed again as they lie. `:repack` for
+  # a column that is none of those, for no row left, and for a chunk not packed from its
+  # own rows here (`written_from/4`).
   @spec without_rows(t(), [non_neg_integer()]) :: {:ok, t()} | :repack
   def without_rows(
         %__MODULE__{delta: nil, fetch: nil, derivation: nil, digest: d, size: size} = chunk,
@@ -535,8 +542,8 @@ defmodule Macaw.Data.Table.Chunk do
 
   # Every column of `header` kept at `runs`, or `:repack` at the first that can't be.
   defp kept_columns(header, columns, runs) do
-    Enum.reduce_while(header, {:ok, %{}}, fn {name, _type}, {:ok, kept} ->
-      case kept(Map.fetch!(columns, name), runs) do
+    Enum.reduce_while(header, {:ok, %{}}, fn {name, type}, {:ok, kept} ->
+      case kept(Map.fetch!(columns, name), runs, type) do
         {:ok, column} -> {:cont, {:ok, Map.put(kept, name, column)}}
         :repack -> {:halt, :repack}
       end
@@ -545,6 +552,51 @@ defmodule Macaw.Data.Table.Chunk do
 
   # A fixed-width column's runs sliced and joined as they lie, as a single cut was
   # (macaw_data#324); any other gathered from the kept slots.
+  defp kept({form, _, _, precision} = column, runs, _type)
+       when form in [:utc, :naive] and is_binary(precision),
+       do: {:ok, column |> Column.gather(slots(runs)) |> Splice.packed_time()}
+
+  defp kept({:zoned, _, _, _, _, _} = column, runs, _type),
+    do: {:ok, column |> Column.gather(slots(runs)) |> Splice.packed_time()}
+
+  defp kept({form, _, _, precision} = column, runs, _type)
+       when form in [:utc, :naive] and is_integer(precision),
+       do: column |> joined_runs(runs) |> present(kept_count(runs))
+
+  defp kept({:binary, _, _, _} = column, runs, _type),
+    do: {:ok, column |> Column.gather(slots(runs)) |> Splice.packed_strings()}
+
+  defp kept({:dictionary, _, _, _, {_, _}} = column, runs, _type),
+    do: column |> Column.gather(slots(runs)) |> Splice.renumbered()
+
+  defp kept({:terms, _, _, _} = column, runs, _type),
+    do: column |> Column.gather(slots(runs)) |> Splice.renumbered()
+
+  defp kept({:point, xs, ys, validity}, runs, _type) do
+    with {:ok, x} <- kept_coordinate(xs, runs),
+         {:ok, y} <- kept_coordinate(ys, runs) do
+      {:ok, {:point, x, y, Bitmap.take(validity, slots(runs), nil)}}
+    end
+  end
+
+  defp kept({:list, _} = column, runs, type) do
+    {:list, values} = Column.gather(column, slots(runs))
+
+    case Column.pack(type, values, nil) do
+      {:ok, packed} -> {:ok, packed}
+      {:error, _faults} -> :repack
+    end
+  end
+
+  defp kept(column, runs, _type), do: kept(column, runs)
+
+  # A point's coordinate as its own number column packs: int64 always, float64 while a
+  # value is left.
+  defp kept_coordinate({form, _, _} = column, runs) when form in [:int64, :float64],
+    do: kept(column, runs)
+
+  defp kept_coordinate(_column, _runs), do: :repack
+
   defp kept({:int64, _, _} = column, runs) do
     case joined_runs(column, runs) do
       {:ok, _column} = kept -> kept
@@ -553,14 +605,24 @@ defmodule Macaw.Data.Table.Chunk do
   end
 
   defp kept({form, _, _} = column, runs) when form in [:float64, :date],
-    do: column |> joined_runs(runs) |> present()
+    do: column |> joined_runs(runs) |> present(kept_count(runs))
 
   defp kept({:bool, _, _} = column, runs),
-    do: {:ok, Column.gather(column, slots(runs))} |> present()
+    do: {:ok, Column.gather(column, slots(runs))} |> present(kept_count(runs))
 
-  defp kept({form, _, _, precision} = column, runs)
-       when form in [:utc, :naive] and is_integer(precision),
-       do: column |> joined_runs(runs) |> present()
+  # Integers and floats: integral while both are left, else the one form left, an
+  # integer's slot written as its int64 (macaw_data#362).
+  defp kept({:integral, _, _, _} = column, runs) do
+    {:integral, data, validity, integral} = Column.gather(column, slots(runs))
+    n = div(byte_size(data), 8)
+
+    case {present?(validity), ints?(validity, integral, n), floats?(validity, integral, n)} do
+      {false, _ints, _floats} -> {:ok, {:int64, <<0::size(n * 64)>>, validity}}
+      {true, true, true} -> {:ok, {:integral, data, validity, integral}}
+      {true, false, true} -> {:ok, {:float64, data, validity}}
+      {true, true, false} -> {:ok, {:int64, as_int64(data, validity, 0), validity}}
+    end
+  end
 
   defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather(column, slots(runs))}
 
@@ -576,13 +638,38 @@ defmodule Macaw.Data.Table.Chunk do
 
   defp slots(runs), do: Enum.flat_map(runs, fn {first, n} -> first..(first + n - 1)//1 end)
 
-  defp present({:ok, {_form, _data, validity}} = kept),
-    do: if(present?(validity), do: kept, else: :repack)
+  # A column with a value left as it is; with none, what packing no value of its type
+  # gives (macaw_data#362): no number is int64, no time UTC of precision 6 and no category
+  # an empty dictionary, each slot zeros.
+  defp present({:ok, {form, _data, validity}} = kept, n) do
+    cond do
+      present?(validity) -> kept
+      form == :float64 -> {:ok, {:int64, <<0::size(n * 64)>>, validity}}
+      form == :date -> {:ok, {:utc, <<0::size(n * 64)>>, validity, 6}}
+      form == :bool -> {:ok, {:dictionary, <<0::size(n * 32)>>, validity, {<<0::32>>, <<>>}, nil}}
+    end
+  end
 
-  defp present({:ok, {_form, _us, validity, _precision}} = kept),
-    do: if(present?(validity), do: kept, else: :repack)
+  defp present({:ok, {_form, _us, validity, _precision} = kept}, _n),
+    do: {:ok, if(present?(validity), do: kept, else: Splice.packed_time(kept))}
 
-  defp present(_general), do: :repack
+  defp present(_general, _n), do: :repack
+
+  defp kept_count(runs), do: Enum.reduce(runs, 0, fn {_first, n}, sum -> sum + n end)
+
+  defp ints?(validity, integral, n),
+    do: Enum.any?(0..(n - 1)//1, &(Bitmap.at(validity, &1) == 1 and Bitmap.at(integral, &1) == 1))
+
+  defp floats?(validity, integral, n),
+    do: Enum.any?(0..(n - 1)//1, &(Bitmap.at(validity, &1) == 1 and Bitmap.at(integral, &1) == 0))
+
+  # An integral column's floats, every present one whole, as int64 slots; a missing one 0.
+  defp as_int64(<<>>, _validity, _i), do: <<>>
+
+  defp as_int64(<<f::float-little-64, rest::binary>>, validity, i) do
+    v = if Bitmap.at(validity, i) == 1, do: trunc(f), else: 0
+    <<v::signed-little-64, as_int64(rest, validity, i + 1)::binary>>
+  end
 
   # Whether a bitmap has a bit set: its padding bits are 0.
   defp present?(validity), do: validity != <<0::size(bit_size(validity))>>
