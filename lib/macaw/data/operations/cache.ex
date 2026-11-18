@@ -92,9 +92,11 @@ defmodule Macaw.Data.Operations.Cache do
         &fill/2
       )
 
-    case Step.merge(module, node, partials, table, Enum.map(parts, & &1.key), context) do
-      %Table{} = output -> {:ok, output, %__MODULE__{parts: held, last: last}}
-      {:error, {_key, _reason}} = error -> error
+    case module
+         |> Step.merge(node, partials, table, Enum.map(parts, & &1.key), context)
+         |> Step.merged() do
+      {:ok, output} -> {:ok, output, %__MODULE__{parts: held, last: last}}
+      {:error, _fault} = error -> error
     end
   end
 

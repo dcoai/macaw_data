@@ -274,8 +274,12 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
       Enum.zip_with(measures, results, fn measure, {measure_order, values} ->
         values = in_order(order, measure_order, values)
 
-        case Enum.find(values, &match?({:error, _}, &1)) do
-          nil -> written(measure, values)
+        # A value no column holds, or a statistic's number no float holds, is the
+        # aggregate's fault at its field (spec/04 §4.10, macaw_data#351).
+        with nil <- Enum.find(values, &match?({:error, _}, &1)),
+             {:ok, columns} <- written(measure, values) do
+          columns
+        else
           {:error, reason} -> {:error, {measure.key, reason}}
         end
       end)
@@ -299,12 +303,13 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
     Enum.map(order, &Map.get(by_key, &1))
   end
 
-  # An aggregate's columns' values: its values, or a statistic of several numbers' as one
-  # packed float column a number, or the fault of a number past a float's range.
+  # An aggregate's columns' values: `{:ok, [its values]}`, or a statistic of several
+  # numbers' as one packed float column a number; `{:error, :overflow}` for a number past a
+  # float's range, the caller's to key at the aggregate's field.
   defp written(%{fn: aggregate}, values) do
     case Macaw.Data.Aggregate.columns(aggregate) do
       nil ->
-        [values]
+        {:ok, [values]}
 
       columns ->
         written =
@@ -313,8 +318,8 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
           end
 
         case Enum.find(written, &match?({:error, _}, &1)) do
-          nil -> Enum.map(written, fn {:ok, column} -> column end)
-          fault -> fault
+          nil -> {:ok, Enum.map(written, fn {:ok, column} -> column end)}
+          {:error, _reason} = fault -> fault
         end
     end
   end

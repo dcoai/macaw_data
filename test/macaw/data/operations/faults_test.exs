@@ -31,6 +31,20 @@ defmodule Macaw.Data.Operations.FaultsTest do
              {:error, [{[1, "op"], :not_a_table}]}
   end
 
+  # macaw_data#351: a merge answering neither a table nor a keyed fault raised
+  # CaseClauseError in Step.run/4. Every term now has its answer.
+  @tag verifies: "operations-run-faults"
+  test "a step's merged answer is total: a table, its keyed fault, or no table at op" do
+    {:ok, table} = Table.from([%{v: 1}])
+
+    assert Step.merged(table) == {:ok, table}
+    assert Step.merged({:error, {"field", :overflow}}) == {:error, {"field", :overflow}}
+
+    for other <- [{:error, :overflow}, {:error, {:field, :overflow}}, :ok, nil, [table]] do
+      assert Step.merged(other) == {:error, {"op", :not_a_table}}
+    end
+  end
+
   @tag verifies: "operations-run-faults"
   test "a step's fault stops the run at its index, and its words name the step and option" do
     rows = [%{v: 1}, %{v: "x"}]
@@ -320,6 +334,8 @@ defmodule Macaw.Data.Operations.FaultsTest do
 
         {:error, [_ | _] = faults} ->
           for fault <- faults, do: assert(is_binary(Operations.format_error(fault)))
+          # No step of the package answers what is no table and no keyed fault (#351).
+          refute Enum.any?(faults, &match?({[_, "op"], :not_a_table}, &1)), inspect(faults)
       end
     end
   end

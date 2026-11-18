@@ -73,12 +73,23 @@ defmodule Macaw.Data.Operations.Step do
     with {:ok, parts} <- parts(module, node, table, context) do
       partials = chunks(module, node, parts, parallel?(table, context))
 
-      case merge(module, node, partials, table, Enum.map(parts, & &1.key), context) do
-        %Table{} = output -> {:ok, output}
-        {:error, {_key, _reason}} = error -> error
-      end
+      merge(module, node, partials, table, Enum.map(parts, & &1.key), context) |> merged()
     end
   end
+
+  @doc """
+  A merge's answer (`merge/6`) as `run/4` and `Macaw.Data.Operations.Cache.run/5` answer
+  it, total over every term: `{:ok, table}`; a step's fault, `{:error, {key, reason}}`
+  with `key` the option's string, as it is; or, for anything else, which no step of a
+  registry answers, `{:error, {"op", :not_a_table}}`, as `Macaw.Data.Operations.apply/4`
+  answers a transform answering no table (spec/04 §3.1). A shape no step should answer is
+  then a fault the never-raise suites assert no step gives, never a raise at the caller
+  (macaw_data#351: an unkeyed `{:error, :overflow}` from `aggregate`'s finish).
+  """
+  @spec merged(term()) :: {:ok, Table.t()} | {:error, fault()}
+  def merged(%Table{} = output), do: {:ok, output}
+  def merged({:error, {key, _reason}} = error) when is_binary(key), do: error
+  def merged(_other), do: {:error, {"op", :not_a_table}}
 
   @doc "As `run/4`, raising `Macaw.Data.Error` naming the fault."
   @spec run!(module(), map(), Table.t(), map()) :: Table.t()
@@ -295,7 +306,8 @@ defmodule Macaw.Data.Operations.Step do
   - **global:** every partial, in chunk order, given to the step's `finish/3` with the
     same.
   """
-  @spec merge(module(), map(), [term()], Table.t(), [term()], map()) :: Table.t()
+  @spec merge(module(), map(), [term()], Table.t(), [term()], map()) ::
+          Table.t() | {:error, fault()}
   def merge(module, node, partials, %Table{} = input, keys \\ [], context \\ %{}) do
     case module.class(node) do
       :row ->

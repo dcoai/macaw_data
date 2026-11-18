@@ -192,6 +192,8 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
 
       {:error, [_ | _] = faults} ->
         assert is_binary(Fault.sentence(faults))
+        # No registered step answers what is no table and no keyed fault (macaw_data#351).
+        refute Enum.any?(faults, &match?({[_, "op"], :not_a_table}, &1)), inspect(faults)
         error = assert_raise Error, fn -> Operations.apply!(registry, nodes, source) end
         assert error.reason == faults
     end
@@ -313,6 +315,7 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
 
         {:error, [_ | _] = faults} ->
           assert is_binary(Fault.sentence(faults))
+          refute Enum.any?(faults, &match?({[_, "op"], :not_a_table}, &1)), inspect(faults)
 
           error =
             assert_raise Error, fn -> Operations.apply!(registry, nodes, source, context) end
@@ -403,6 +406,48 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
 
     check all(columns <- columns(), node <- nodes()[op]) do
       answers(registry, [Map.put(node, "op", op)], table(columns))
+    end
+  end
+
+  # macaw_data#351, seed 210335: box's quartiles of integer readings are exact integers, and
+  # one past a float's range (10^400) has no float column to be written to. That was
+  # answered unkeyed, `{:error, :overflow}`, which Step.run/4 had no clause for, so it
+  # raised CaseClauseError. It is the aggregate's fault at its field.
+  @tag verifies: "operations-extreme-values"
+  test "a statistic of several numbers no float holds is the fault at its field, in a list of fn too" do
+    x = [1.0e308, 1.0e308, 1.0e308, 10 ** 400, -1.0e308, 0, 1.7976931348623157e308]
+    n = length(x)
+
+    table =
+      Table.new!([
+        {"x", :number, x},
+        {"y", :number, List.duplicate(1, n)},
+        {"z", :number, List.duplicate(2, n)},
+        {"g", :category, List.duplicate("a", n)}
+      ])
+
+    registry = Operations.registry()
+    many = %{"op" => "aggregate", "fields" => ["x", "y", "z"], "fn" => ["box", "min", "count"]}
+
+    assert Operations.apply(registry, [many], table) ==
+             {:error, [{[0, "fields"], :overflow}]}
+
+    for node <- [
+          %{"op" => "aggregate", "field" => "x", "fn" => "box"},
+          %{"op" => "aggregate", "field" => "x", "fn" => ["box", "count"], "by" => "g"}
+        ] do
+      assert Operations.apply(registry, [node], table) == {:error, [{[0, "field"], :overflow}]}
+    end
+
+    assert {:ok, %Table{}} =
+             Operations.apply(
+               registry,
+               [%{many | "fields" => ["y", "x", "z"], "fn" => ["box", "min", "count"]}],
+               table
+             )
+
+    assert_raise Error, "step 1, fields: is beyond a float's range", fn ->
+      Operations.apply!(registry, [many], table)
     end
   end
 
