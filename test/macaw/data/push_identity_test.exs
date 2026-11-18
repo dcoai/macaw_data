@@ -14,7 +14,7 @@ defmodule Macaw.Data.PushIdentityTest do
   alias Macaw.Data.Source.Push
   alias Macaw.Data.Source.Push.Changes
   alias Macaw.Data.Table.{Chunk, Identity}
-  alias Macaw.Data.Test.ApplyReference
+  alias Macaw.Data.Test.{ApplyReference, AsRead}
 
   # Holdings of each layout: no window field (identity one number, a number and a
   # category, a category); a number window laid in slots of 10, and one laid by row count;
@@ -216,15 +216,25 @@ defmodule Macaw.Data.PushIdentityTest do
     {Enum.reject(chunks, &(Chunk.size(&1) == 0)), before ++ faults ++ after_, unheld}
   end
 
-  # What is held after the drain: the reference's chunks, byte for byte; past the limit,
-  # their rows without the oldest.
+  # What is held after the drain: the reference's chunks, byte for byte, as read; past the
+  # limit, their rows without the oldest. A late row of a holding laid by row count is a
+  # side row of its chunk's delta (macaw_data#356), where the reference writes the chunk
+  # again whole, so such a chunk is compared as read (`AsRead`): its side rows merged, the
+  # reference's chunk byte for byte, and reading so from its base and delta.
   defp same_held?(push, chunks, limit) do
     table = Push.held(push).rows
     rows = for chunk <- chunks, row <- Chunk.rows(chunk, 0, Chunk.size(chunk)), do: row
 
-    if length(rows) > max(limit, 0),
-      do: Table.rows!(table) == Enum.drop(rows, length(rows) - max(limit, 0)),
-      else: chunks(table) == chunks
+    cond do
+      length(rows) > max(limit, 0) ->
+        Table.rows!(table) == Enum.drop(rows, length(rows) - max(limit, 0))
+
+      length(chunks(table)) != length(chunks) ->
+        false
+
+      true ->
+        AsRead.chunks(chunks(table), chunks) == chunks
+    end
   end
 
   # The index the holding keeps, and the one built afresh from what it holds: equal, so
@@ -290,6 +300,54 @@ defmodule Macaw.Data.PushIdentityTest do
     check all(c <- case_gen(&list_of(row(&1), max_length: 30)), max_runs: 300) do
       run(c)
     end
+  end
+
+  # The case CI's seed 599735 found (macaw_data#372's pipeline): a holding laid by row
+  # count whose last rows have no window value, so a replacement's row at 31 is late and
+  # goes in as a side row before them (macaw_data#356), where the reference writes the
+  # chunk again. The chunk reads as the reference's, byte for byte.
+  @tag verifies: "push-retract-identity"
+  test "a late row placed before rows with no window value is the reference's chunk as read" do
+    row = fn id, t, v -> %{"id" => id, "t" => t, "v" => v} end
+
+    run(%{
+      limit: 100_000,
+      kind: :count,
+      held: [row.(0, 0, 0)],
+      claim: nil,
+      thinned: false,
+      steps: [
+        %{
+          replace: [%{rows: [row.(0, 0, 0), row.(0, 0, 0)], to: nil, from: nil, identities: [4]}],
+          inserts: [row.(0, 0, 0), row.(0, nil, 0), row.(0, nil, 0), row.(0, 0, 0)],
+          picks: []
+        },
+        %{
+          replace: [
+            %{
+              rows: [row.(10, 31, nil), row.(0, nil, 0.27660304804879887)],
+              to: nil,
+              from: 5,
+              identities: nil
+            }
+          ],
+          inserts: [],
+          picks: []
+        },
+        %{
+          replace: [
+            %{
+              rows: [row.(1, nil, 0.8850464752141087), row.(7, nil, nil)],
+              to: 30,
+              from: nil,
+              identities: nil
+            }
+          ],
+          inserts: [row.(9, 39, 0), row.(12, 9, nil), row.(3, 13, nil)],
+          picks: []
+        }
+      ]
+    })
   end
 
   # Holdings of more than one chunk laid by row count: a chunk of 8,192 rows and part of
