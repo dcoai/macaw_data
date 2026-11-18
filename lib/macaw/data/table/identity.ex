@@ -123,8 +123,9 @@ defmodule Macaw.Data.Table.Identity do
   @doc false
   # `fun.(key, acc)` folded over the keys of the run of `count` rows from `first`, in order,
   # a row with no key giving `nil`. One identity field of the int64 or float64 form is read
-  # from its buffer where it lies, no list of its values made; any other, and several
-  # fields, from its values (`Chunk.values/4`).
+  # from its buffer where it lies, and one of text or binary from its offsets, each string
+  # a slice of its data (macaw_data#361), no list of its values made; any other, and
+  # several fields, from its values (`Chunk.values/4`).
   @spec fold(Chunk.t(), [term()], non_neg_integer(), non_neg_integer(), acc, (term(), acc ->
                                                                                 acc)) :: acc
         when acc: term()
@@ -134,6 +135,11 @@ defmodule Macaw.Data.Table.Identity do
         if Bitmap.all?(validity, count),
           do: fold_buffer(form, data, acc, fun),
           else: fold_gaps(form, data, validity, 0, acc, fun)
+
+      {form, offsets, data, validity} when form in [:text, :binary] ->
+        <<start::signed-little-32, rest::binary>> = offsets
+        all? = Bitmap.all?(validity, count)
+        fold_strings(rest, start, data, validity, all?, 0, acc, fun)
 
       column ->
         column |> Column.values(count) |> Enum.reduce(acc, &fun.(nil_or_key(&1), &2))
@@ -168,6 +174,24 @@ defmodule Macaw.Data.Table.Identity do
     fold_gaps(form, rest, validity, i + 1, fun.(key, acc), fun)
   end
 
+  # Each string of a text or binary column a slice of its data between two offsets; a slot
+  # not present gives `nil`.
+  defp fold_strings(<<>>, _at, _data, _validity, _all?, _i, acc, _fun), do: acc
+
+  defp fold_strings(
+         <<next::signed-little-32, rest::binary>>,
+         at,
+         data,
+         validity,
+         all?,
+         i,
+         acc,
+         fun
+       ) do
+    key = if all? or Bitmap.at(validity, i) == 1, do: binary_part(data, at, next - at)
+    fold_strings(rest, next, data, validity, all?, i + 1, fun.(key, acc), fun)
+  end
+
   defp nil_or_key(nil), do: nil
   defp nil_or_key(value), do: key(value)
 
@@ -176,8 +200,9 @@ defmodule Macaw.Data.Table.Identity do
   # order. One identity field of the int64 form, or of the float64 form, is searched in its
   # buffer as it lies for the eight bytes the key packs as (both zeros for a zero), each
   # hit on a slot's boundary and present; one of a dictionary with no booleans beside it,
-  # for the four bytes of the key's code, looked up once in its strings (macaw_data#342);
-  # any other, and several fields, by their values.
+  # for the four bytes of the key's code (macaw_data#342), the code found in its strings
+  # where they lie (`code/2`, macaw_data#361); any other, and several fields, by their
+  # values, which a drain reads once a chunk instead (`lookup/2`).
   @spec find(Chunk.t(), [term()], key()) :: [non_neg_integer()]
   def find(chunk, fields, key) do
     size = Chunk.size(chunk)
@@ -190,15 +215,147 @@ defmodule Macaw.Data.Table.Identity do
         end
 
       {[_one], {:dictionary, codes, validity, dictionary, nil}} ->
-        case is_binary(key) &&
-               Enum.find_index(Column.dictionary_strings(dictionary), &(&1 == key)) do
-          code when is_integer(code) -> coded(codes, <<code::little-32>>, validity, 0)
-          _none -> []
+        case code(dictionary, key) do
+          nil -> []
+          code -> coded(codes, <<code::little-32>>, validity, 0)
         end
 
       _other ->
         scan(chunk, fields, key, size)
     end
+  end
+
+  @doc false
+  # How a drain finds a chunk's rows of an identity (macaw_data#361), read once a chunk
+  # and answering each retraction in it (`found/2`), where `find/3` would read the column
+  # again each time: `:direct`, by `find/3`, for one identity field of the int64 or float64
+  # form, searched in its buffer where it lies; `{:codes, dictionary, slots}` for one of a
+  # dictionary with no booleans beside it, each code to its slots, read from the int32
+  # codes alone, a key's code found in the strings where they lie (`code/2`), none
+  # decoded; else `{:lookup, keys}`, each key of the chunk's rows as read to their indexes,
+  # read once from the identity columns (`fold/6`).
+  @spec finder(Chunk.t(), [term()]) ::
+          :direct
+          | {:codes, {binary(), binary()}, %{non_neg_integer() => [non_neg_integer()]}}
+          | {:lookup, %{key() => [non_neg_integer()]}}
+  def finder(chunk, fields) do
+    size = Chunk.size(chunk)
+
+    case {fields, Chunk.storage(chunk, hd(fields), 0, size)} do
+      {[_one], {form, _data, _validity}} when form in [:int64, :float64] ->
+        :direct
+
+      {[_one], {:dictionary, codes, validity, dictionary, nil}} ->
+        {:codes, dictionary, code_slots(codes, validity, Bitmap.all?(validity, size))}
+
+      _other ->
+        {:lookup, lookup(chunk, fields, size)}
+    end
+  end
+
+  # Each present slot's code to its slots, last first.
+  defp code_slots(codes, validity, all?) do
+    {slots, _i} =
+      for <<c::little-32 <- codes>>, reduce: {%{}, 0} do
+        {slots, i} ->
+          if all? or Bitmap.at(validity, i) == 1,
+            do: {Map.update(slots, c, [i], &[i | &1]), i + 1},
+            else: {slots, i + 1}
+      end
+
+    slots
+  end
+
+  # Each key to its rows' indexes, last first: one pass over the identity columns.
+  defp lookup(chunk, fields, size) do
+    {keys, _i} =
+      fold(chunk, fields, 0, size, {%{}, 0}, fn
+        nil, {keys, i} -> {keys, i + 1}
+        key, {keys, i} -> {Map.update(keys, key, [i], &[i | &1]), i + 1}
+      end)
+
+    keys
+  end
+
+  @doc false
+  # The rows of `key` in a chunk by its finder (`finder/2`, not `:direct`), their indexes
+  # in order: the rows `find/3` answers, a key matched as its scan matches it, exactly.
+  @spec found(
+          {:codes, {binary(), binary()}, map()} | {:lookup, map()},
+          key()
+        ) :: [non_neg_integer()]
+  def found({:codes, dictionary, slots}, key) do
+    case code(dictionary, key) do
+      nil -> []
+      code -> slots |> Map.get(code, []) |> :lists.reverse()
+    end
+  end
+
+  def found({:lookup, keys}, key) do
+    case keys do
+      %{^key => [_one] = found} -> found
+      %{^key => found} -> :lists.reverse(found)
+      _none -> []
+    end
+  end
+
+  @doc false
+  # The code of the string `key` in a dictionary's strings, `{offsets, data}`, found where
+  # they lie (macaw_data#361): each match of its bytes in the data is placed by bisecting
+  # the offsets, and is the code whose string starts and ends there. The strings are
+  # distinct, so at most one is. `nil` when none is, or `key` is not a string.
+  @spec code({binary(), binary()}, term()) :: non_neg_integer() | nil
+  def code({offsets, data}, key) when is_binary(key) do
+    case div(byte_size(offsets), 4) - 1 do
+      0 -> nil
+      n when key == "" -> empty_code(offsets, 0, n)
+      n -> matched_code(offsets, data, key, n, 0)
+    end
+  end
+
+  def code(_dictionary, _key), do: nil
+
+  defp matched_code(offsets, data, key, n, from) do
+    case :binary.match(data, key, scope: {from, byte_size(data) - from}) do
+      :nomatch ->
+        nil
+
+      {at, size} ->
+        c = last_at_most(offsets, at, 0, n - 1)
+        next = offset(offsets, c + 1)
+
+        cond do
+          offset(offsets, c) == at and next == at + size -> c
+          next < byte_size(data) -> matched_code(offsets, data, key, n, max(next, at + 1))
+          true -> nil
+        end
+    end
+  end
+
+  # The greatest code in `lo..hi` whose string starts at or before `at`; the first starts
+  # at 0, so there is one.
+  defp last_at_most(_offsets, _at, lo, lo), do: lo
+
+  defp last_at_most(offsets, at, lo, hi) do
+    mid = div(lo + hi + 1, 2)
+
+    if offset(offsets, mid) <= at,
+      do: last_at_most(offsets, at, mid, hi),
+      else: last_at_most(offsets, at, lo, mid - 1)
+  end
+
+  defp offset(offsets, c) do
+    <<o::signed-little-32>> = binary_part(offsets, c * 4, 4)
+    o
+  end
+
+  # The code of the empty string: the first whose string starts where the next does.
+  defp empty_code(_offsets, c, c), do: nil
+
+  defp empty_code(offsets, c, n) do
+    if offset(offsets, c) == offset(offsets, c + 1),
+      do: c,
+      else: empty_code(offsets, c + 1, n)
   end
 
   # The bytes a value of `key` is held as in a column of the form, `[]` for a key no slot

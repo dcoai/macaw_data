@@ -671,8 +671,7 @@ defmodule Macaw.Data.Table.Column do
     do: strings(data, for(<<o::signed-little-32 <- offsets>>, do: o), valid(validity, n))
 
   def values({:dictionary, codes, validity, {offsets, data}, booleans}, n) do
-    offsets = for <<o::signed-little-32 <- offsets>>, do: o
-    strings = data |> strings(offsets, List.duplicate(1, length(offsets) - 1)) |> List.to_tuple()
+    strings = dictionary_reader(offsets, data, n)
 
     case booleans do
       nil ->
@@ -839,10 +838,28 @@ defmodule Macaw.Data.Table.Column do
   defp gaps([_ | values], [0 | bits]), do: [nil | gaps(values, bits)]
   defp gaps([], []), do: []
 
-  defp decode(codes, :all, strings), do: for(<<c::little-32 <- codes>>, do: elem(strings, c))
+  # How a dictionary's strings are read for `n` slots (macaw_data#361): every string made
+  # once, a tuple by code, when the slots are as many as the strings; else each slot's
+  # string read where it lies, at its code's two offsets, so a few slots of a large
+  # dictionary cost the slots, not the dictionary.
+  defp dictionary_reader(offsets, data, n) when n * 4 >= byte_size(offsets) - 4 do
+    offsets = for <<o::signed-little-32 <- offsets>>, do: o
+    data |> strings(offsets, List.duplicate(1, length(offsets) - 1)) |> List.to_tuple()
+  end
+
+  defp dictionary_reader(offsets, data, _n), do: %{offsets: offsets, data: data}
+
+  defp named(%{offsets: offsets, data: data}, c) do
+    <<a::signed-little-32, b::signed-little-32>> = binary_part(offsets, c * 4, 8)
+    binary_part(data, a, b - a)
+  end
+
+  defp named(strings, c), do: elem(strings, c)
+
+  defp decode(codes, :all, strings), do: for(<<c::little-32 <- codes>>, do: named(strings, c))
 
   defp decode(<<c::little-32, codes::binary>>, [1 | bits], strings),
-    do: [elem(strings, c) | decode(codes, bits, strings)]
+    do: [named(strings, c) | decode(codes, bits, strings)]
 
   defp decode(<<_::32, codes::binary>>, [0 | bits], strings),
     do: [nil | decode(codes, bits, strings)]
@@ -852,7 +869,7 @@ defmodule Macaw.Data.Table.Column do
   # A dictionary with booleans beside it: a slot whose kind bit is set is the boolean its
   # value bit spells.
   defp decode(<<c::little-32, codes::binary>>, [1 | bits], [0 | kinds], [_ | values], strings),
-    do: [elem(strings, c) | decode(codes, bits, kinds, values, strings)]
+    do: [named(strings, c) | decode(codes, bits, kinds, values, strings)]
 
   defp decode(<<_::32, codes::binary>>, [1 | bits], [1 | kinds], [v | values], strings),
     do: [v == 1 | decode(codes, bits, kinds, values, strings)]

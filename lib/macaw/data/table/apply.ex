@@ -53,7 +53,8 @@ defmodule Macaw.Data.Table.Apply do
           touched: MapSet.new(),
           index: Map.get(change, :index),
           gone: %{},
-          deltas: %{}
+          deltas: %{},
+          finders: %{}
         }
 
         # Each chunk is written once (macaw_data#342): the rows the retractions withdraw
@@ -168,12 +169,14 @@ defmodule Macaw.Data.Table.Apply do
   # A retraction naming a whole identity is found by it (macaw_data#324): in the chunks
   # the holding's index names for it, or the chunk of its slot, or else every chunk, and
   # in each chunk only the rows its identity columns hold it at, read where they lie
-  # (`Identity.find/3`). One naming no identity, or under a schema declaring none, reads
-  # the rows of those chunks (of every chunk without a slot) and matches each, as it did.
-  # Either way the rows matched are the same, in the same order.
+  # (`Identity.find/3`), or in the chunk's lookup of its identities, read once a drain
+  # (`Identity.finder/2`, macaw_data#361). One naming no identity, or under a schema
+  # declaring none, reads the rows of those chunks (of every chunk without a slot) and
+  # matches each, as it did. Either way the rows matched are the same, in the same order.
   defp retract(retraction, state, ctx) do
     key = if ctx.identity != [], do: Identity.row_key(ctx.identity, retraction)
     candidates = candidates(retraction, key, state, ctx)
+    state = finding(state, candidates, key, ctx)
 
     named =
       for {chunk, k} <- candidates,
@@ -190,7 +193,7 @@ defmodule Macaw.Data.Table.Apply do
         %{state | unheld: state.unheld + 1}
 
       [] ->
-        same = same(retraction, key, candidates, state, ctx)
+        {same, state} = same(retraction, key, candidates, state, ctx)
 
         %{
           state
@@ -229,26 +232,55 @@ defmodule Macaw.Data.Table.Apply do
   # order it is found in, is what reading the chunk written after each would give.
   defp held(chunk, k, key, state, ctx) do
     case state.gone do
-      %{^k => gone} -> for {_row, i} = held <- held(chunk, key, ctx), i not in gone, do: held
-      _none -> held(chunk, key, ctx)
+      %{^k => gone} ->
+        for {_row, i} = held <- held_in(chunk, k, key, state.finders, ctx),
+            i not in gone,
+            do: held
+
+      _none ->
+        held_in(chunk, k, key, state.finders, ctx)
     end
   end
 
-  defp held(chunk, nil, _ctx),
+  defp held_in(chunk, _k, nil, _finders, _ctx),
     do: chunk |> Chunk.read() |> Enum.with_index(fn {row, _ref}, i -> {row, i} end)
 
-  defp held(chunk, key, ctx) do
-    for i <- Identity.find(chunk, ctx.identity, key), do: {hd(Chunk.rows(chunk, i, 1)), i}
+  defp held_in(chunk, k, key, finders, ctx) do
+    found =
+      case finders do
+        %{^k => :direct} -> Identity.find(chunk, ctx.identity, key)
+        %{^k => finder} -> Identity.found(finder, key)
+      end
+
+    for i <- found, do: {hd(Chunk.rows(chunk, i, 1)), i}
+  end
+
+  # How each chunk a retraction of `key` may be held in finds its rows, by its place: read
+  # once a drain, the first time a retraction looks in it (`Identity.finder/2`). The chunks
+  # stand as the increment found them until every retraction is matched, so each chunk's
+  # lookup holds until `withdrawn/2` lays them again.
+  defp finding(state, _candidates, nil, _ctx), do: state
+
+  defp finding(state, candidates, _key, ctx) do
+    finders =
+      Enum.reduce(candidates, state.finders, fn {chunk, k}, finders ->
+        if is_map_key(finders, k),
+          do: finders,
+          else: Map.put(finders, k, Identity.finder(chunk, ctx.identity))
+      end)
+
+    %{state | finders: finders}
   end
 
   # The held rows of the retraction's identity, for telling a moved row from one not held:
   # all of them, wherever they are. The index names every chunk holding one; a slot names
   # only its own, so in event time every chunk is searched, as every row was read before.
-  defp same(_retraction, nil, _candidates, _state, _ctx), do: []
+  defp same(_retraction, nil, _candidates, state, _ctx), do: {[], state}
 
   defp same(_retraction, key, candidates, state, ctx) do
     chunks = if ctx.windowed?, do: Enum.with_index(state.chunks), else: candidates
-    for {chunk, k} <- chunks, {row, _i} <- held(chunk, k, key, state, ctx), do: row
+    state = finding(state, chunks, key, ctx)
+    {for({chunk, k} <- chunks, {row, _i} <- held(chunk, k, key, state, ctx), do: row), state}
   end
 
   # One held row withdrawn, row `i` of chunk `k` as read, kept among the chunk's rows gone
@@ -264,7 +296,8 @@ defmodule Macaw.Data.Table.Apply do
   # again, and dropped when none is left. Each is the chunk withdrawing them one at a time
   # would write: a delta's deleted base rows and side rows are the same whatever order they
   # are taken in, and a chunk packed from the same rows is the same chunk.
-  defp withdrawn(%{gone: gone} = state, _ctx) when map_size(gone) == 0, do: state
+  defp withdrawn(%{gone: gone} = state, _ctx) when map_size(gone) == 0,
+    do: %{state | finders: %{}}
 
   defp withdrawn(state, ctx) do
     chunks =
@@ -279,7 +312,7 @@ defmodule Macaw.Data.Table.Apply do
 
     # `n`: how many chunks are laid so far, the place of the next.
     {state, _n} =
-      Enum.reduce(chunks, {%{state | chunks: [], gone: %{}}, 0}, fn
+      Enum.reduce(chunks, {%{state | chunks: [], gone: %{}, finders: %{}}, 0}, fn
         {:held, chunk}, {state, n} ->
           {%{state | chunks: [chunk | state.chunks]}, n + 1}
 
