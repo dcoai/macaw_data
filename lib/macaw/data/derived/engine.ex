@@ -70,6 +70,12 @@ defmodule Macaw.Data.Derived.Engine do
   @typedoc "A definition fault: the source's path, where in it, and why (spec/02 §8.1)."
   @type error :: {path(), list(), term()}
 
+  @typedoc """
+  What a pulse did (spec/02 §8.2): the paths of the sources it ran and of those whose
+  output it replaced, each in the order they ran (`pulse/2`).
+  """
+  @type pulse :: %{ran: [path()], changed: [path()]}
+
   @typedoc "A source's fault (spec/02 §8.3): its kind and its detail, never a value."
   @type fault :: %{kind: atom(), detail: term()}
 
@@ -306,31 +312,51 @@ defmodule Macaw.Data.Derived.Engine do
   The sources' latest deliveries and their schemas, each by name, shown to the engine at
   the owner's monotonic millisecond `now` (spec/02 §8.2): every derived source that reads
   a source whose delivery is not the one last seen is marked, and the first mark makes the
-  next pulse due `debounce` later.
+  next pulse due `debounce` later. A source the push does not name keeps the delivery and
+  the schema last shown, so an owner pushes only what changed: a push costs the
+  deliveries and schemas it names, never a walk of the sources the engine reads
+  (macaw_data#365).
   """
   @spec push(t(), map(), map(), integer()) :: t()
   def push(%__MODULE__{} = engine, deliveries, schemas, now) do
-    read = for {{:source, name}, _readers} <- engine.readers, do: name
+    engine =
+      Enum.reduce(schemas, engine, fn {key, schema}, engine ->
+        case read_name(engine, schemas, key) do
+          {:ok, name} when schema != nil ->
+            %{engine | source_schemas: Map.put(engine.source_schemas, name, schema)}
 
-    Enum.reduce(read, engine, fn name, engine ->
-      delivery = by_name(deliveries, name)
+          _other ->
+            engine
+        end
+      end)
 
-      engine = %{
-        engine
-        | source_schemas: put_present(engine.source_schemas, name, by_name(schemas, name))
-      }
-
-      if same_delivery?(delivery, Map.get(engine.seen, name)) do
-        engine
-      else
+    Enum.reduce(deliveries, engine, fn {key, delivery}, engine ->
+      with {:ok, name} <- read_name(engine, deliveries, key),
+           false <- same_delivery?(delivery, Map.get(engine.seen, name)) do
         %{
           engine
           | seen: Map.put(engine.seen, name, delivery),
             delivered_at: Map.put(engine.delivered_at, name, now)
         }
         |> mark({:source, name}, now)
+      else
+        _same_or_unread -> engine
       end
     end)
+  end
+
+  # A key of the owner's map as the name of a source some derived source reads, else
+  # `:unread`. An owner keys by atom or string; a name keyed both ways is read by its
+  # string, as `Names.key/2` finds it, so each name is shown once.
+  defp read_name(engine, map, key) do
+    name = Names.name(key)
+
+    cond do
+      not is_binary(name) -> :unread
+      is_atom(key) and is_map_key(map, name) -> :unread
+      is_map_key(engine.readers, {:source, name}) -> {:ok, name}
+      true -> :unread
+    end
   end
 
   # A delivery is new when it is not, value for value, the one last seen (spec/02 §8.2):
@@ -343,17 +369,6 @@ defmodule Macaw.Data.Derived.Engine do
     do: %{x | rows: nil} === %{y | rows: nil} and Table.equal?(a, b)
 
   defp same_delivery?(x, y), do: x === y
-
-  # An owner keys its deliveries and schemas by atom or string.
-  defp by_name(map, name) do
-    case Names.key(map, name) do
-      {:ok, key} -> Map.fetch!(map, key)
-      :error -> nil
-    end
-  end
-
-  defp put_present(map, _key, nil), do: map
-  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp mark(engine, ref, now), do: mark_paths(engine, Map.get(engine.readers, ref, []), now)
 
@@ -377,32 +392,60 @@ defmodule Macaw.Data.Derived.Engine do
   def due(%__MODULE__{due: due}), do: due
 
   @doc """
-  The due pulse run at `now` (spec/02 §8.2): the marked sources in rank order, each at
-  most once; a changed answer marks its readers, which run later in the same pulse. The
-  engine is returned as it is when no pulse is due.
+  The due pulse run at `now`, the engine after it (spec/02 §8.2): `pulse/2`'s engine,
+  without its answer.
   """
   @spec run(t(), integer()) :: t()
-  def run(%__MODULE__{due: due} = engine, now) when is_integer(due) and now >= due,
-    do: %{pulse(engine, now) | due: nil}
+  def run(%__MODULE__{} = engine, now), do: engine |> pulse(now) |> elem(0)
 
-  def run(%__MODULE__{} = engine, _now), do: engine
+  @doc """
+  The due pulse run at `now`, and what it did (spec/02 §8.2): `{engine, %{ran: ran,
+  changed: changed}}`. The marked sources run in rank order, each at most once; a changed
+  answer marks its readers, which run later in the same pulse.
+
+  - `ran` is the path of every source whose function the pulse called, in the order it
+    called them, one that failed among them; a source waiting on an input, or refused in
+    context, did not run.
+  - `changed` is the path of every source whose output the pulse replaced, in the same
+    order: each of `ran` whose answer differs from its last one (its table, watermark or
+    `stale`), its new output `outputs/1`'s. A source that failed keeps its last good output,
+    so it is not among them.
+
+  The answer costs what the pulse ran, so an owner needs neither `runs/1` nor `outputs/1`
+  around it to learn either (macaw_data#365). No pulse is due: the engine as it is and
+  `%{ran: [], changed: []}`.
+  """
+  @spec pulse(t(), integer()) :: {t(), pulse()}
+  def pulse(%__MODULE__{due: due} = engine, now) when is_integer(due) and now >= due do
+    {engine, ran, changed} = take_marks(engine, now, [], [])
+    {%{engine | due: nil}, %{ran: Enum.reverse(ran), changed: Enum.reverse(changed)}}
+  end
+
+  def pulse(%__MODULE__{} = engine, _now), do: {engine, %{ran: [], changed: []}}
 
   # The lowest-ranked mark taken and run, until none is left (macaw_data#346): a pulse
   # costs the sources it runs, never a walk of every derived source. A changed answer
   # marks its readers, each of a greater rank, so each runs later in the pulse, and once.
-  defp pulse(engine, now) do
+  # What ran and what changed are gathered newest first.
+  defp take_marks(engine, now, ran, changed) do
     case :gb_sets.is_empty(engine.marked) do
       true ->
-        engine
+        {engine, ran, changed}
 
       false ->
         {{_rank, path}, marked} = :gb_sets.take_smallest(engine.marked)
-        %{engine | marked: marked} |> compute(path, now) |> pulse(now)
+
+        case compute(%{engine | marked: marked}, path, now) do
+          {engine, :none} -> take_marks(engine, now, ran, changed)
+          {engine, :ran} -> take_marks(engine, now, [path | ran], changed)
+          {engine, :changed} -> take_marks(engine, now, [path | ran], [path | changed])
+        end
     end
   end
 
   # One source run: its inputs gathered and windowed, checked in context, called bounded,
-  # its answer held to its schema. A changed answer marks its readers.
+  # its answer held to its schema. A changed answer marks its readers. Answers the engine
+  # and whether the source ran and its output changed: `:none`, `:ran` or `:changed`.
   defp compute(engine, path, now) do
     source = Map.fetch!(engine.derived, path)
 
@@ -417,12 +460,12 @@ defmodule Macaw.Data.Derived.Engine do
           answered(engine, path, source, rows, served, now)
 
         {:error, kind, detail} ->
-          fault(engine, path, kind, detail)
+          {fault(engine, path, kind, detail), :ran}
       end
     else
-      :waiting -> engine
-      {:restricted, engine} -> engine
-      :no_function -> engine
+      :waiting -> {engine, :none}
+      {:restricted, engine} -> {engine, :none}
+      :no_function -> {engine, :none}
     end
   end
 
@@ -602,10 +645,12 @@ defmodule Macaw.Data.Derived.Engine do
             faults: Map.delete(engine.faults, path)
         }
 
-        if changed?, do: mark(engine, {:derived, path}, now), else: engine
+        if changed?,
+          do: {mark(engine, {:derived, path}, now), :changed},
+          else: {engine, :ran}
 
       {:error, detail} ->
-        fault(engine, path, :nonconforming, detail)
+        {fault(engine, path, :nonconforming, detail), :ran}
     end
   end
 

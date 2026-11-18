@@ -678,6 +678,22 @@ a changed input marks its readers and a pulse is due after the debounce; a pulse
 a pulse runs the same sources, in the same order, with the same answers, as a walk of every derived source in rank order (property, over generated engines and pushes); a pulse that marks one source costs within a constant on 10 and 10,000 derived sources, under a pinned reductions bound
 ```
 
+**A push costs what it names, and a pulse answers what it did** (macaw_data#365). A source the push does not name keeps the delivery and the schema last shown, so an owner pushes only the deliveries that changed; a push reads each name it is given, by atom or string (a name given both ways is read by its string), and ignores a name no derived source reads. It never walks the sources the engine reads, so a push of one changed delivery costs the same whatever their number: 71 reductions at 10 sources and at 10,000 on the Elixir path, where the push of every delivery the old contract needed to change one cost 290,265 at 10,000 (1,001,980 words, 9.9 ms). A delivery of `nil` is a source with none, as before. `Engine.pulse(engine, now)` runs the due pulse as `run/2` does and answers `{engine, %{ran: ran, changed: changed}}`, the contract an owner such as macaw's page pulse reads:
+
+- **`ran`**: the path of every source whose function the pulse called, in the order it called them (rank, then path), one whose call failed among them. A source waiting on an input, or refused in context (§1.1), did not run.
+- **`changed`**: the path of every source whose output the pulse replaced, in the same order: each of `ran` whose answer is a change (its table, its watermark or its `stale`, above and §8.6, §8.7). Its new output is `outputs/1`'s. A source that failed keeps its last good output (§8.3), so it is not among them.
+- No pulse due: the engine unchanged and `%{ran: [], changed: []}`.
+
+The answer is gathered as the pulse takes its marks, so it costs what the pulse ran: an owner needs neither `runs/1` nor `outputs/1` around a pulse to learn either. Reading both before and after and comparing every source, as an owner had to, cost 486,651 reductions on 10,000 derived sources for a pulse that ran one; `pulse/2` costs 982, as on 10. `run/2` is `pulse/2`'s engine.
+
+```test:derived-engine-pulse-answer
+a pulse answers the sources it ran and the outputs it changed, each in rank order, exactly as comparing runs and outputs before and after it tells, and the engine run/2 answers (property, over generated engines and pushes keyed by atom or string); no pulse due answers nothing; a source a push does not name keeps its delivery, and a name no source reads is ignored
+```
+
+```test:derived-engine-push-cost
+a push of one changed delivery costs within 200 reductions on engines reading 10 and 10,000 sources, under 3,000, marking that source's readers alone, measured on the Elixir path
+```
+
 ### 8.3 Faults {#derived-engine-faults}
 
 A source's call is one bounded call (§6.4), with the engine's bounds. **When it fails, the source keeps its last good output, and the pulse does not propagate past it**: the sources that read it are not marked by it (visualize#643, settled question 4). Its state is `{:down, {:derived, id, kind}}`, `kind` one of §6.4's six. Its readers draw its last output as `stale`, worded with the kind ([macaw_compose 05](https://github.com/dcoai/macaw/blob/main/spec/05-components.md#components-states)). The fault's **detail** (the checker's faults, the limit, the exception's module, the index and field of a nonconforming answer, the key and faults of an input that does not pack) never holds a value of the rows nor of a context. The next pulse that marks the source runs it again; a good answer clears the fault.
@@ -700,8 +716,9 @@ a failing source keeps its last good output, is down with its kind, and does not
 | Function | Contract |
 |---|---|
 | `Engine.new/1`, `new/2` | `new(sources, opts)`: the engine over derived sources by path, defined (§8.1): `{:ok, engine}` or `{:error, [{path, at, reason}]}` |
-| `Engine.push/4` | `push(engine, deliveries, schemas, now)`: the readers of a changed source marked, and the next pulse due (§8.2) |
-| `Engine.run/2` | `run(engine, now)`: the due pulse run (§8.2); the engine unchanged when none is due |
+| `Engine.push/4` | `push(engine, deliveries, schemas, now)`: the readers of a changed source marked, and the next pulse due; a source not named keeps its last delivery (§8.2) |
+| `Engine.pulse/2` | `pulse(engine, now)`: the due pulse run, `{engine, %{ran: paths, changed: paths}}`, each in run order (§8.2); the engine unchanged and both empty when none is due |
+| `Engine.run/2` | `run(engine, now)`: the due pulse run, `pulse/2`'s engine (§8.2); the engine unchanged when none is due |
 | `Engine.due/1` | the millisecond the next pulse is due, or `nil` |
 | `Engine.source/2`, `source/3` | `source(engine, path, opts)`: the derived source at `path` as a `Macaw.Data.Source` (§8.5) |
 | `Engine.resolve/3` | `resolve(engine, scope, name)`: `{:derived, path}`, `{:source, name}` or `:error`, what a name read from a scope names |
