@@ -5,6 +5,7 @@
 #   elixir ci/stress.exs                       # 3 rounds of 6 concurrent `mix test`, random seeds
 #   elixir ci/stress.exs --rounds 5 --at-once 4
 #   elixir ci/stress.exs -- mix test --only db # the command each run is, after --
+#   elixir ci/stress.exs --transitions PATH    # where the runs' test flips are combined
 #   elixir ci/stress.exs --self-test           # the runner's own cases
 #
 # Six concurrent suites found macaw#279 within minutes. Each run gets its own seed, passed
@@ -22,31 +23,44 @@
 # report ends with a tally, each failing test once with the number of runs it failed in, so
 # a flake failing in several runs reads as one line (dco-tek/macaw/macaw#320).
 #
+# Each run keeps its test flips (surfex 0.13.0's transitions: a test that passed and now
+# fails, or the reverse) in its own file, `SURFEX_TRANSITIONS_OUT=<dir>/run-<i>.out`, outside
+# its slot: a slot's `.surfex/transitions.log` would go with the slot. After the runs they
+# are combined, in run order, into one file, `_build/surfex/stress-transitions.out` or
+# `--transitions PATH`, written even when no test flipped, so a CI job can keep it as an
+# artifact. The summary names it and the `mix surfex.failures --ingest FILE` that brings a
+# flake found under stress into the committed failure history, where `--judge` can judge
+# it (dco-tek/macaw/macaw#390).
+#
 # Exit 0 when every run passes, 1 naming each failed run's seed, failing tests and output's
 # tail, 2 on bad arguments.
 
 defmodule Stress do
   @tail 40
   @ansi ~r/\e\[[0-9;]*m/
+  @transitions "_build/surfex/stress-transitions.out"
   @heading ~r/^ {2,}\d+\) ((?:test|doctest|property) .+ \(.+\)|.+: failure on setup_all callback.*)$/
 
   @doc """
   Run `rounds` rounds of `at_once` concurrent runs of `command` (a list: the executable
   and its arguments), each with `--seed N` appended from `seeds`. `run` executes one
-  command in a slot, `run.(command, slot)` with `slot` in `0..at_once - 1` and no two runs
-  of a round in one slot, and answers `{output, status}`. Answers `[]` when every run
-  passed, else `[%{seed:, status:, failures:, tail:}]`, `failures` as `failures/1` answers
-  them.
+  command in a slot, `run.(command, slot, i)` with `slot` in `0..at_once - 1`, no two runs
+  of a round in one slot, and `i` the run's number, `1..rounds * at_once` in run order, and
+  answers `{output, status}`. Answers `[]` when every run passed, else
+  `[%{seed:, status:, failures:, tail:}]`, `failures` as `failures/1` answers them.
   """
   def stress(command, rounds, at_once, seeds, run) do
     seeds
     |> Enum.take(rounds * at_once)
+    |> Enum.with_index(1)
     |> Enum.chunk_every(at_once)
     |> Enum.flat_map(fn round ->
       round
       |> Enum.with_index()
       |> Task.async_stream(
-        fn {seed, slot} -> {seed, run.(command ++ ["--seed", Integer.to_string(seed)], slot)} end,
+        fn {{seed, i}, slot} ->
+          {seed, run.(command ++ ["--seed", Integer.to_string(seed)], slot, i)}
+        end,
         max_concurrency: at_once,
         timeout: :infinity,
         ordered: true
@@ -134,7 +148,41 @@ defmodule Stress do
     end
   end
 
-  @doc "The options and the command, or `{:error, words}`."
+  @doc "Run `i`'s own transitions file under `dir`, its `SURFEX_TRANSITIONS_OUT`."
+  def run_out(dir, i), do: Path.join(dir, "run-#{i}.out")
+
+  @doc """
+  Combine the runs' transitions `files`, in order, into `target`: each file's lines, a file
+  that doesn't exist (its run had no flip) giving none. `target` and its directory are
+  written even when no run flipped. Answers the number of lines.
+  """
+  def combine(files, target) do
+    lines =
+      Enum.flat_map(files, fn file ->
+        case File.read(file) do
+          {:ok, text} -> String.split(text, "\n", trim: true)
+          {:error, :enoent} -> []
+        end
+      end)
+
+    File.mkdir_p!(Path.dirname(target))
+    File.write!(target, Enum.map(lines, &[&1, "\n"]))
+    length(lines)
+  end
+
+  @doc "The summary's word on the combined transitions: the file, and how to keep its flips."
+  def transitions_summary(0, target),
+    do: "stress: no test flipped; the runs' transitions are in #{target}, empty"
+
+  def transitions_summary(flips, target) do
+    "stress: #{flips} test flip(s) in #{target}; to add them to the failure history, run\n" <>
+      "  mix surfex.failures --ingest #{target}"
+  end
+
+  @doc """
+  The options and the command, `{:ok, %{rounds:, at_once:, transitions:}, command}`, or
+  `{:error, words}`.
+  """
   def parse(argv) do
     {flags, command} =
       case Enum.split_while(argv, &(&1 != "--")) do
@@ -142,36 +190,44 @@ defmodule Stress do
         {flags, []} -> {flags, ["mix", "test"]}
       end
 
-    case OptionParser.parse(flags, strict: [rounds: :integer, at_once: :integer]) do
+    strict = [rounds: :integer, at_once: :integer, transitions: :string]
+
+    case OptionParser.parse(flags, strict: strict) do
       {opts, [], []} when command != [] ->
         rounds = Keyword.get(opts, :rounds, 3)
         at_once = Keyword.get(opts, :at_once, 6)
+        transitions = Keyword.get(opts, :transitions, @transitions)
 
-        if rounds > 0 and at_once > 0,
-          do: {:ok, rounds, at_once, command},
-          else: {:error, "--rounds and --at-once are positive"}
+        cond do
+          rounds <= 0 or at_once <= 0 -> {:error, "--rounds and --at-once are positive"}
+          transitions == "" -> {:error, "--transitions names a file"}
+          true -> {:ok, %{rounds: rounds, at_once: at_once, transitions: transitions}, command}
+        end
 
       _other ->
         {:error,
-         "usage: elixir ci/stress.exs [--rounds N] [--at-once N] [-- COMMAND...] | --self-test"}
+         "usage: elixir ci/stress.exs [--rounds N] [--at-once N] [--transitions PATH] " <>
+           "[-- COMMAND...] | --self-test"}
     end
   end
 
-  def system([exe | args], dir), do: System.cmd(exe, args, cd: dir, stderr_to_stdout: true)
+  @doc "Run `command` in `dir`, with `env` added to its environment."
+  def system([exe | args], dir, env),
+    do: System.cmd(exe, args, cd: dir, env: env, stderr_to_stdout: true)
 
   @doc "The runner's own cases: `[]` when every case holds, else one line per failure."
   def self_test do
     seeds = Stream.iterate(1, &(&1 + 1))
-    echo = fn command, _slot -> {Enum.join(command, " "), 0} end
+    echo = fn command, _slot, _i -> {Enum.join(command, " "), 0} end
 
-    odd = fn command, _slot ->
+    odd = fn command, _slot, _i ->
       if rem(String.to_integer(List.last(command)), 2) == 1, do: {"boom", 1}, else: {"ok", 0}
     end
 
     me = self()
 
-    seen = fn command, slot ->
-      send(me, {:ran, command, slot})
+    seen = fn command, slot, i ->
+      send(me, {:ran, command, slot, i})
       {"", 0}
     end
 
@@ -188,6 +244,23 @@ defmodule Stress do
         Enum.all?(copied, &(File.read(Path.join(&1, "mix.exs")) == {:ok, "x"})) and
         Enum.all?(copied, &(File.read(Path.join([&1, "lib", "a.ex"])) == {:ok, "a"})) and
         not Enum.any?(copied, &File.exists?(Path.join(&1, "tmp")))
+
+    # Three runs' transitions: the first and third flipped, the second wrote no file.
+    outs = Path.join(root, "transitions")
+    File.mkdir_p!(outs)
+    File.write!(run_out(outs, 1), ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n))
+    File.write!(run_out(outs, 3), ~s({"test":"a","to":"passed"}\n))
+    combined = Path.join([root, "build", "surfex", "stress-transitions.out"])
+    flips = combine(Enum.map(1..3, &run_out(outs, &1)), combined)
+
+    combines? =
+      flips == 3 and
+        File.read(combined) ==
+          {:ok,
+           ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n{"test":"a","to":"passed"}\n)}
+
+    empty = Path.join([root, "none", "stress-transitions.out"])
+    empty? = combine([run_out(outs, 2)], empty) == 0 and File.read(empty) == {:ok, ""}
 
     File.rm_rf!(root)
 
@@ -241,17 +314,31 @@ defmodule Stress do
          %{failures: [%{test: "test a (A)"}]},
          %{failures: []}
        ]) == [{"test a (A)", 2}, {"test b (B)", 1}]},
-      {"rounds × at_once runs, each with its own --seed, a round's runs in distinct slots",
+      {"rounds × at_once runs, each with its own --seed and number, a round's in distinct slots",
        stress(["mix", "test"], 2, 3, seeds, seen) == [] and
-         Enum.sort(for(_ <- 1..6, do: receive(do: ({:ran, c, slot} -> {c, slot})))) ==
-           Enum.sort(for n <- 1..6, do: {["mix", "test", "--seed", "#{n}"], rem(n - 1, 3)})},
+         Enum.sort(for(_ <- 1..6, do: receive(do: ({:ran, c, slot, i} -> {c, slot, i})))) ==
+           Enum.sort(for n <- 1..6, do: {["mix", "test", "--seed", "#{n}"], rem(n - 1, 3), n})},
       {"each slot is a copy of the checkout without its tmp/", copies?},
-      {"the defaults are 3 rounds of 6 of mix test", parse([]) == {:ok, 3, 6, ["mix", "test"]}},
-      {"a command after --",
-       parse(["--rounds", "1", "--", "mix", "test", "--only", "db"]) ==
-         {:ok, 1, 6, ["mix", "test", "--only", "db"]}},
-      {"a bad flag or a zero count is an error",
-       match?({:error, _}, parse(["--nope"])) and match?({:error, _}, parse(["--rounds", "0"]))}
+      {"each run's transitions file is run-<i>.out in the directory",
+       run_out("/t", 4) == "/t/run-4.out"},
+      {"the runs' transitions combine into one file, in run order, a run without one adding none",
+       combines?},
+      {"no run flipping still writes the combined file, empty", empty?},
+      {"the summary names the combined file, and the ingest to run when a test flipped",
+       transitions_summary(2, "/p/t.out") =~ "2 test flip(s) in /p/t.out" and
+         transitions_summary(2, "/p/t.out") =~ "mix surfex.failures --ingest /p/t.out" and
+         transitions_summary(0, "/p/t.out") =~ "no test flipped" and
+         transitions_summary(0, "/p/t.out") =~ "/p/t.out"},
+      {"the defaults are 3 rounds of 6 of mix test, flips to _build/surfex/stress-transitions.out",
+       parse([]) ==
+         {:ok, %{rounds: 3, at_once: 6, transitions: "_build/surfex/stress-transitions.out"},
+          ["mix", "test"]}},
+      {"a command after --, and --transitions PATH",
+       parse(["--rounds", "1", "--transitions", "x.out", "--", "mix", "test", "--only", "db"]) ==
+         {:ok, %{rounds: 1, at_once: 6, transitions: "x.out"}, ["mix", "test", "--only", "db"]}},
+      {"a bad flag, a zero count or an empty --transitions is an error",
+       match?({:error, _}, parse(["--nope"])) and match?({:error, _}, parse(["--rounds", "0"])) and
+         match?({:error, _}, parse(["--transitions", ""]))}
     ]
 
     for {name, false} <- cases, do: "self-test failed: #{name}"
@@ -275,9 +362,12 @@ case System.argv() do
         IO.puts(:stderr, words)
         System.halt(2)
 
-      {:ok, rounds, at_once, command} ->
+      {:ok, %{rounds: rounds, at_once: at_once, transitions: transitions}, command} ->
         root = Path.join(System.tmp_dir!(), "stress-#{System.unique_integer([:positive])}")
-        slots = Stress.slots(File.cwd!(), root, at_once)
+        slots = Stress.slots(File.cwd!(), Path.join(root, "slots"), at_once)
+        # Each run's flips, outside its slot (dco-tek/macaw/macaw#390).
+        outs = Path.join(root, "transitions")
+        target = Path.expand(transitions)
 
         # Each slot is compiled once, one at a time, so no run compiles and none races another.
         for slot <- slots do
@@ -295,15 +385,24 @@ case System.argv() do
         end
 
         seeds = Stream.repeatedly(fn -> :rand.uniform(1_000_000) end)
-        run = fn command, slot -> Stress.system(command, Enum.at(slots, slot)) end
+
+        run = fn command, slot, i ->
+          env = [{"SURFEX_TRANSITIONS_OUT", Stress.run_out(outs, i)}]
+          Stress.system(command, Enum.at(slots, slot), env)
+        end
+
         failed = Stress.stress(command, rounds, at_once, seeds, run)
+        runs = rounds * at_once
+        flips = Stress.combine(Enum.map(1..runs, &Stress.run_out(outs, &1)), target)
         File.rm_rf!(root)
 
         case failed do
           [] ->
             IO.puts(
-              "stress: #{rounds * at_once} runs of #{Enum.join(command, " ")}, #{at_once} at once, each in its own copy: all passed"
+              "stress: #{runs} runs of #{Enum.join(command, " ")}, #{at_once} at once, each in its own copy: all passed"
             )
+
+            IO.puts(Stress.transitions_summary(flips, target))
 
           failed ->
             for run <- failed, do: IO.puts(Stress.report(run, command))
@@ -315,7 +414,8 @@ case System.argv() do
               tally -> for {test, runs} <- tally, do: IO.puts("  #{runs}× #{test}")
             end
 
-            IO.puts("stress: #{length(failed)} of #{rounds * at_once} runs failed")
+            IO.puts("stress: #{length(failed)} of #{runs} runs failed")
+            IO.puts(Stress.transitions_summary(flips, target))
             System.halt(1)
         end
     end

@@ -7,5 +7,5 @@
   "release_guard.exs" => "a8931f7e3d8e54b232a12ade0191ecb3f00eabfafb3b13f80874179a155ac555",
   "rules.exs" => "dca15c64f6e009b353f9b200cd48ea7e0f823cfb0271eb45f25922e93350f2f6",
   "spec_links.exs" => "91045dcc4ab6235daac9795c12ffd551efc88dbd20baf2455d623b3d53141a77",
-  "stress.exs" => "bcddaf8d52f083193296fac04c790eb67593e14f5881e2a853034c07bf8bfd59"
+  "stress.exs" => "f19e1eebd62dc4784cc5fae52f7e8a3fee25a5114975a6432c871a701cb8a0db"
 }

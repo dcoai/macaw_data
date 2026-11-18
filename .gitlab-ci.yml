@@ -182,6 +182,14 @@ stress:
   script:
     - elixir ci/stress.exs --self-test
     - elixir ci/stress.exs
+  # Every run's flips (a test that passed and now fails, or the reverse): each run sets its
+  # own SURFEX_TRANSITIONS_OUT, and the script combines them into one file, kept even when
+  # the job fails, for `mix surfex.failures --ingest` (dco-tek/macaw/macaw#390).
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - _build/surfex/stress-transitions.out
 
 # Without the toolchain: the build warns and passes, and every step runs its Elixir path,
 # whose tests must pass as they do with the kernels.
