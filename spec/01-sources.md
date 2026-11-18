@@ -1193,6 +1193,7 @@ a retraction matches by identity and held window value, then by the fields it na
 - **A retraction naming its whole identity is a lookup.** It reads only the chunks the index names (with a chunk span, the chunk of its slot), and in each only the rows its identity columns hold it at: a number identity's int64 or float64 buffer is searched for the bytes the value packs as, any other column read value by value. The row is then cut from an open chunk's columns where they lie: int64 always, and float64, date, and UTC or naive times of one precision while a value is left. Any other column packs the rows left again. Either way the chunk is byte for byte the one packing them builds.
 - **So an increment costs its changes and the chunks they rewrite, never the rows held.** One of k changed rows costs k lookups and the chunks it writes again, each hashed again (§1.1.2) and so at most `chunk_rows/0` rows. One changed row of macaw_live's 2,500-row board costs under 40,000 reductions, and of a 250,000-row one under 100,000; the scan cost 464,533 and 19,153,331, about 76 a held row. Two holdings whose chunks hold the same rows cost the same, within 2,000, at 28,816 rows and at 250,000.
 - **What is matched is unchanged:** the same rows in the same order, so the same row is retracted, the same faults are recorded and the same chunks are built.
+- **A fault costs itself** (macaw_data#344). A drain records each fault once, never copying those before it, so a burst of faults, in one increment or one in each of many, costs the same a fault however many there are: 500 or 4,000 retractions of identities never held cost within 15 % of each other a fault, in reductions and in words. Each drain's errors follow those not yet taken, in the order recorded, and a holder takes them (§4).
 - **Without an identity, the scan stays.** Under a schema that declares none, a retraction is matched by reading every row of the chunks it can be in: every chunk, or with a chunk span its slot's. So is a retraction that lacks a value for an identity field. There is nothing to look up. Telling a moved row from one not held, a fault's path, searches every chunk's identity columns under a chunk span, since a slot names only its own chunk.
 
 ```test:push-retract-identity
@@ -1201,6 +1202,10 @@ for generated holdings with no window field (a number identity, a number and a c
 
 ```test:push-retract-cost
 one changed row of a board with a number identity, retracted by it and inserted again, drains in under 40,000 reductions at 2,500 rows and under 100,000 at 250,000; at 28,816 and 250,000 rows, whose chunks hold the same rows, the two counts differ by under 2,000
+```
+
+```test:push-fault-cost
+a drain of 4,000 retractions of identities never held, in one increment or one in each of 4,000, costs within 15 % a fault of the same drain of 500, in reductions and in words, its errors those retractions' faults in order; errors not yet taken come first, then a drain's own in order, its gap last
 ```
 
 ```test:push-replace

@@ -987,16 +987,18 @@ defmodule Macaw.Data.Derived do
       else: fields |> Enum.zip(values) |> Map.new()
   end
 
+  # Each entity's rows are gathered newest first and joined once, in the entities' order,
+  # so the join costs the rows, never the rows before each entity again (macaw_data#344).
   defp join_answers(answers, fields, input) do
     answers
     |> Enum.reduce_while({:ok, []}, fn {identity, answer}, {:ok, acc} ->
       case entity_rows(answer, input) do
-        {:ok, rows} -> {:cont, {:ok, acc ++ Enum.map(rows, &{identity, &1})}}
+        {:ok, rows} -> {:cont, {:ok, [Enum.map(rows, &{identity, &1}) | acc]}}
         :error -> {:halt, {:error, :nonconforming, {nil, nil, :not_a_list}}}
       end
     end)
     |> case do
-      {:ok, pairs} -> identify(pairs, fields)
+      {:ok, pairs} -> pairs |> Enum.reverse() |> Enum.concat() |> identify(fields)
       error -> error
     end
   end

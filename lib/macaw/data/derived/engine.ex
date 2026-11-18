@@ -126,7 +126,8 @@ defmodule Macaw.Data.Derived.Engine do
     {inputs, errors} =
       Enum.reduce(derived, {%{}, []}, fn {path, source}, {inputs, errors} ->
         {resolved, faults} = references(source, path, paths, sources, functions)
-        {Map.put(inputs, path, resolved), errors ++ faults}
+        # Ahead of those before: the errors are sorted once they are all in.
+        {Map.put(inputs, path, resolved), faults ++ errors}
       end)
 
     errors = if errors == [], do: cycles(inputs), else: errors
@@ -434,12 +435,16 @@ defmodule Macaw.Data.Derived.Engine do
         {%Delivery{} = delivery, %Schema{} = schema} ->
           rows = delivery |> subject() |> Derived.window(window, schema)
           input = %{key: key, name: name, rows: rows, schema: schema, delivery: delivery}
-          {:cont, {:ok, acc ++ [input]}}
+          {:cont, {:ok, [input | acc]}}
 
         _missing ->
           {:halt, :waiting}
       end
     end)
+    |> case do
+      {:ok, inputs} -> {:ok, Enum.reverse(inputs)}
+      :waiting -> :waiting
+    end
   end
 
   # What a window reads of a delivery: its table, or its rows as they came. A column map
@@ -536,12 +541,16 @@ defmodule Macaw.Data.Derived.Engine do
       case input_table(input.rows, input.schema) do
         {:ok, table} ->
           table = if stored?(source), do: Table.detached(table), else: table
-          {:cont, {:ok, acc ++ [%{input | rows: table}]}}
+          {:cont, {:ok, [%{input | rows: table} | acc]}}
 
         {:error, faults} ->
           {:halt, {:error, :nonconforming, {:input, input.key, faults}}}
       end
     end)
+    |> case do
+      {:ok, inputs} -> {:ok, Enum.reverse(inputs)}
+      error -> error
+    end
   end
 
   defp stored?(%{elixir: elixir}), do: is_binary(elixir)

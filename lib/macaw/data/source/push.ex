@@ -246,12 +246,20 @@ defmodule Macaw.Data.Source.Push do
   don't pack are `{:table, faults}` in `errors`, nothing of that delivery applied.
   """
   @spec drain(t(), Cache.describe()) :: t()
-  def drain(%__MODULE__{pending: pending} = push, describe) do
-    pending
-    |> Enum.reverse()
-    |> Enum.reduce(%{push | pending: [], drained: 0}, &take(&2, &1, describe))
-    |> gap()
+  def drain(%__MODULE__{pending: pending, errors: held} = push, describe) do
+    # The drain's own errors are kept newest first and joined after those held once, at
+    # its end, so a fault costs the drain nothing more than itself (macaw_data#344).
+    drained =
+      pending
+      |> Enum.reverse()
+      |> Enum.reduce(%{push | pending: [], drained: 0, errors: []}, &take(&2, &1, describe))
+      |> gap()
+
+    %{drained | errors: joined(held, drained.errors)}
   end
+
+  defp joined(held, []), do: held
+  defp joined(held, recorded), do: held ++ Enum.reverse(recorded)
 
   @doc """
   The relation as it stands, or `nil` before anything is held: a delivery, what was
@@ -274,7 +282,9 @@ defmodule Macaw.Data.Source.Push do
   The errors recorded since they were last taken, in the order recorded, and the push
   holding none (macaw_data#123): a gap, an unresolvable schema, a fault of a change, or
   rows that can't be read by name or don't pack (`{:table, faults}`). A holder takes them
-  after each drain, so a subscription that lives long holds only what it has not yet read.
+  after each drain, so a subscription that lives long holds only what it has not yet read:
+  they are kept until taken, unbounded, and each drain that records one joins its own
+  after those still held, a cost of the errors not yet taken (macaw_data#344).
 
       iex> alias Macaw.Data.Source.Push
       iex> {[], push} = Push.take_errors(Push.new!(:ticks, make_ref()))
@@ -465,7 +475,7 @@ defmodule Macaw.Data.Source.Push do
         push
 
       refetch when refetch == nil or elem(refetch, 0) == :gap ->
-        %{push | refetch: gap, errors: push.errors ++ [gap]}
+        %{push | refetch: gap, errors: [gap | push.errors]}
 
       _other ->
         push
@@ -483,10 +493,13 @@ defmodule Macaw.Data.Source.Push do
     with {:ok, schema, push} <- resolve(push, delivery, describe),
          :ok <- resolution(push.held, delivery),
          {:ok, rows} <- Delivery.named_rows(delivery) do
-      merged = merge(push, delivery, rows, schema)
+      merged = merge(%{push | errors: []}, delivery, rows, schema)
 
       # Applied when its merge recorded no fault: any faulted change leaves it uncounted.
-      if length(merged.errors) == length(push.errors), do: applied(merged), else: merged
+      case merged.errors do
+        [] -> applied(%{merged | errors: push.errors})
+        faults -> %{merged | errors: faults ++ push.errors}
+      end
     else
       {:error, reason, push} -> fault(push, reason)
       {:resolution, _held, _given} = mismatch -> %{fault(push, mismatch) | refetch: mismatch}
@@ -500,7 +513,8 @@ defmodule Macaw.Data.Source.Push do
   defp resolution(%{served: %{resolution: held}}, %{served: %{resolution: given}}),
     do: {:resolution, held, given}
 
-  defp fault(push, reason), do: %{push | errors: push.errors ++ [reason]}
+  # A drain's errors newest first (`drain/2`).
+  defp fault(push, reason), do: %{push | errors: [reason | push.errors]}
 
   # One more message the drain applied (`drained/1`).
   defp applied(push), do: %{push | drained: push.drained + 1}
@@ -599,7 +613,7 @@ defmodule Macaw.Data.Source.Push do
     push = %{
       push
       | held: put_claim(held, claim),
-        errors: push.errors ++ before ++ faults ++ after_,
+        errors: :lists.reverse(before ++ faults ++ after_, push.errors),
         index: index && {fields, index}
     }
 
@@ -733,17 +747,20 @@ defmodule Macaw.Data.Source.Push do
   defp trimmed_retractions(push, faults, nil), do: {faults, push}
 
   defp trimmed_retractions(%{trimmed: start} = push, faults, time) do
-    Enum.reduce(faults, {[], push}, fn
-      {:retract, reason, row} = fault, {kept, push} when reason in [:not_held, :moved] ->
-        at = Table.get(row, time)
+    {kept, push} =
+      Enum.reduce(faults, {[], push}, fn
+        {:retract, reason, row} = fault, {kept, push} when reason in [:not_held, :moved] ->
+          at = Table.get(row, time)
 
-        if at != nil and Window.comparable?(at, start) and Window.compare(at, start) == :lt,
-          do: {kept, ignore(push, :trimmed)},
-          else: {kept ++ [fault], push}
+          if at != nil and Window.comparable?(at, start) and Window.compare(at, start) == :lt,
+            do: {kept, ignore(push, :trimmed)},
+            else: {[fault | kept], push}
 
-      fault, {kept, push} ->
-        {kept ++ [fault], push}
-    end)
+        fault, {kept, push} ->
+          {[fault | kept], push}
+      end)
+
+    {Enum.reverse(kept), push}
   end
 
   # -- the held table (spec/01 §2.6) ------------------------------------------------------

@@ -32,9 +32,16 @@ defmodule Macaw.Data.Table.Apply do
       indexed?: Map.get(change, :index) != nil
     }
 
-    retract = Enum.map(change.retract, &edge(&1, ctx))
-    replace = Enum.map(change.replace, &%{&1 | rows: Enum.map(&1.rows, fn r -> edge(r, ctx) end)})
-    insert = Enum.flat_map(replace, & &1.rows) ++ Enum.map(change.insert, &edge(&1, ctx))
+    {retract, keys} = Enum.map_reduce(change.retract, %{}, &edge(&1, &2, ctx))
+
+    {replace, keys} =
+      Enum.map_reduce(change.replace, keys, fn range, keys ->
+        {rows, keys} = Enum.map_reduce(range.rows, keys, &edge(&1, &2, ctx))
+        {%{range | rows: rows}, keys}
+      end)
+
+    {inserted, _keys} = Enum.map_reduce(change.insert, keys, &edge(&1, &2, ctx))
+    insert = Enum.flat_map(replace, & &1.rows) ++ inserted
 
     case packs(insert, ctx) do
       {:ok, packed} ->
@@ -51,7 +58,7 @@ defmodule Macaw.Data.Table.Apply do
         state = Enum.reduce(replace, state, &range(&1, &2, ctx))
         state = insert(insert, state, Map.put(ctx, :packed, packed))
         chunks = Enum.map(state.chunks, &compacted(&1, state.touched))
-        {chunks, state.next, state.faults, state.unheld, state.index}
+        {chunks, state.next, Enum.reverse(state.faults), state.unheld, state.index}
 
       {:error, faults} ->
         {chunks, next, [{:table, faults}], 0, Map.get(change, :index)}
@@ -59,16 +66,34 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   # Rows given as the edge reads them, as `Delivery.table/2` packs: a time column's ISO
-  # strings, dates and naive times as `DateTime`s, a category's atom as its string.
-  defp edge(%_{} = row, ctx), do: row |> Map.from_struct() |> edge(ctx)
+  # strings, dates and naive times as `DateTime`s, a category's atom as its string. Each
+  # raw key's column is looked up once per change and kept in `keys` (macaw_data#344), so
+  # a key is spelled once, not once a row.
+  defp edge(%_{} = row, keys, ctx), do: row |> Map.from_struct() |> edge(keys, ctx)
 
-  defp edge(row, ctx) do
-    Map.new(row, fn {key, value} ->
-      case column(key, ctx) do
-        {name, type} -> {name, Table.at_edge(type, value)}
-        nil -> {key, value}
-      end
-    end)
+  defp edge(row, keys, ctx) do
+    {pairs, keys} =
+      Enum.map_reduce(row, keys, fn {key, value}, keys ->
+        {column, keys} = keyed(key, keys, ctx)
+
+        case column do
+          {name, type} -> {{name, Table.at_edge(type, value)}, keys}
+          nil -> {{key, value}, keys}
+        end
+      end)
+
+    {Map.new(pairs), keys}
+  end
+
+  defp keyed(key, keys, ctx) do
+    case keys do
+      %{^key => column} ->
+        {column, keys}
+
+      _new ->
+        column = column(key, ctx)
+        {column, Map.put(keys, key, column)}
+    end
   end
 
   # The header mapped once per increment (macaw_data#215): each column's spelling to its
@@ -162,11 +187,11 @@ defmodule Macaw.Data.Table.Apply do
 
         %{
           state
-          | faults: state.faults ++ [{:retract, missing(retraction, same, ctx), retraction}]
+          | faults: [{:retract, missing(retraction, same, ctx), retraction} | state.faults]
         }
 
       _several ->
-        %{state | faults: state.faults ++ [{:retract, :ambiguous, retraction}]}
+        %{state | faults: [{:retract, :ambiguous, retraction} | state.faults]}
     end
   end
 

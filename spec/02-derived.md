@@ -129,13 +129,17 @@ With `per`, the function is called **once per entity** of one input, its **ident
 - **Each call** is given that entity's rows of the identity input, its history in the input's window (§2.2), as rows, or under `input: :columns` as a table of those rows gathered from the input's chunks: the rows alone when the source has one input (`fn rows -> … end`), else the inputs' map with the identity input's key holding the entity's rows and every other input whole. A function of two arguments is given the source's context beside them, the same for every entity. It answers one row, a map, or a list of rows, or under `input: :columns` a table, read as its rows (§1.2).
 - **Entities** are grouped by the input's declared identity (`Macaw.Data.Schema.identity/2`), in their order of first appearance; a row with no identity is dropped.
 - **The output's identity is the input's:** its schema must declare as identity exactly the input's identity fields, of the same types (`{:per, {:identity, …}}`, `{:per, {:identity_type, …}}`). Each answered row is given the entity's identity values, and a row that names another value for an identity field does not conform (`:identity`).
-- **Joined back by identity:** the output holds every entity's rows, entity by entity, in the input's order of first appearance.
+- **Joined back by identity:** the output holds every entity's rows, entity by entity, in the input's order of first appearance. They are joined once, so each entity's answer costs the batch its own rows, never those before it again (macaw_data#344).
 - **One bounded call:** the calls for every entity run in **one** call of the runner (§6.4), so the batch's limits are the batch's.
 
 `Macaw.Data.Derived.per(derived, inputs, call)` is the batch over already-read inputs: `call` the function applied to one entity's arguments, answering the joined rows or the first fault.
 
 ```test:derived-per-entity
 a per source is called once per entity in order of first appearance, a row without identity dropped, each answer given its entity's identity and the answers joined; a row naming another identity does not conform
+```
+
+```test:derived-per-cost
+a per batch of 4,000 entities of one row each costs within 15 % an entity of one of 500, in reductions and in words, its rows joined in the entities' order
 ```
 
 ### 1.4 Joined fields {#derived-join}
