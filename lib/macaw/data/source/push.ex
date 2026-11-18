@@ -81,6 +81,8 @@ defmodule Macaw.Data.Source.Push do
     pending: [],
     cache: %Cache{},
     errors: [],
+    error_count: 0,
+    errors_dropped: 0,
     ignored: %{},
     limit: 100_000,
     position: 0,
@@ -103,6 +105,8 @@ defmodule Macaw.Data.Source.Push do
           pending: [message()],
           cache: Cache.t(),
           errors: [term()],
+          error_count: non_neg_integer(),
+          errors_dropped: non_neg_integer(),
           ignored: %{atom() => pos_integer()},
           limit: pos_integer(),
           position: non_neg_integer(),
@@ -247,19 +251,44 @@ defmodule Macaw.Data.Source.Push do
   """
   @spec drain(t(), Cache.describe()) :: t()
   def drain(%__MODULE__{pending: pending, errors: held} = push, describe) do
-    # The drain's own errors are kept newest first and joined after those held once, at
-    # its end, so a fault costs the drain nothing more than itself (macaw_data#344).
+    # The drain's own errors are kept newest first and put before those held, newest first
+    # too, so a fault costs the drain itself and nothing it holds (macaw_data#344, #364).
     drained =
       pending
       |> Enum.reverse()
       |> Enum.reduce(%{push | pending: [], drained: 0, errors: []}, &take(&2, &1, describe))
       |> gap()
 
-    %{drained | errors: joined(held, drained.errors)}
+    kept_errors(drained, drained.errors, held)
   end
 
-  defp joined(held, []), do: held
-  defp joined(held, recorded), do: held ++ Enum.reverse(recorded)
+  # How many errors are held (spec/01 §4, macaw_data#364): the newest `@errors_held`.
+  # A holder that never takes them gains nothing from an older one, and one that takes
+  # them after each drain is never near the bound, so the bound is the system's, not a
+  # setting; past it the oldest are dropped and counted, and `take_errors/1` says how
+  # many. The list is cut back to the bound only once it holds twice as many, so each
+  # drain's share of the cut is a constant, and a drain costs only its own errors.
+  @errors_held 1_000
+
+  defp kept_errors(push, [], held), do: %{push | errors: held}
+
+  defp kept_errors(push, recorded, held) do
+    count = push.error_count + length(recorded)
+    errors = recorded ++ held
+
+    if count > 2 * @errors_held do
+      {kept, _dropped} = Enum.split(errors, @errors_held)
+
+      %{
+        push
+        | errors: kept,
+          error_count: @errors_held,
+          errors_dropped: push.errors_dropped + count - @errors_held
+      }
+    else
+      %{push | errors: errors, error_count: count}
+    end
+  end
 
   @doc """
   The relation as it stands, or `nil` before anything is held: a delivery, what was
@@ -282,9 +311,11 @@ defmodule Macaw.Data.Source.Push do
   The errors recorded since they were last taken, in the order recorded, and the push
   holding none (macaw_data#123): a gap, an unresolvable schema, a fault of a change, or
   rows that can't be read by name or don't pack (`{:table, faults}`). A holder takes them
-  after each drain, so a subscription that lives long holds only what it has not yet read:
-  they are kept until taken, unbounded, and each drain that records one joins its own
-  after those still held, a cost of the errors not yet taken (macaw_data#344).
+  after each drain, so a subscription that lives long holds only what it has not yet read.
+  They are held newest first, so a drain costs its own errors, never those not yet taken,
+  and reversed once here (macaw_data#344, #364). **At most the newest 1,000 are held**
+  (spec/01 §4): past them the oldest are dropped, and the answer then begins with
+  `{:dropped, n}`, how many were, before the 1,000 kept.
 
       iex> alias Macaw.Data.Source.Push
       iex> {[], push} = Push.take_errors(Push.new!(:ticks, make_ref()))
@@ -292,7 +323,16 @@ defmodule Macaw.Data.Source.Push do
       []
   """
   @spec take_errors(t()) :: {[term()], t()}
-  def take_errors(%__MODULE__{errors: errors} = push), do: {errors, %{push | errors: []}}
+  def take_errors(%__MODULE__{errors: errors, error_count: count} = push) do
+    {kept, dropped} =
+      if count > @errors_held,
+        do: {Enum.take(errors, @errors_held), push.errors_dropped + count - @errors_held},
+        else: {errors, push.errors_dropped}
+
+    taken = :lists.reverse(kept)
+    taken = if dropped > 0, do: [{:dropped, dropped} | taken], else: taken
+    {taken, %{push | errors: [], error_count: 0, errors_dropped: 0}}
+  end
 
   @doc """
   The schema cache the subscription resolves versions through (macaw_data#202): a holder

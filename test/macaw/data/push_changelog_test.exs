@@ -182,7 +182,10 @@ defmodule Macaw.Data.PushChangelogTest do
   defp tap(id, t, v), do: %{"id" => id, "t" => t, "v" => v}
 
   defp holding({push, _served}), do: held(push) |> Enum.sort_by(&{&1["id"], &1["t"], &1["v"]})
-  defp faults({push, _served}), do: push.errors
+  defp faults({push, _served}), do: errors(push)
+
+  # The errors a holder reads, in the order recorded (`Push.take_errors/1`).
+  defp errors(push), do: push |> Push.take_errors() |> elem(0)
   defp ignored({push, _served}), do: push.ignored
 
   @tag verifies: "push-retract"
@@ -615,7 +618,7 @@ defmodule Macaw.Data.PushChangelogTest do
 
     push = push |> Push.snapshot(back) |> drain()
     assert Push.held(push).served.complete_until == 8
-    assert List.last(push.errors) == {:complete_until, :backwards, 8, 4}
+    assert List.last(errors(push)) == {:complete_until, :backwards, 8, 4}
 
     # A new subscription starts afresh; with none there is no claim.
     fresh = tapped() |> start([tap("a", 1, 1)], complete_until: 2)

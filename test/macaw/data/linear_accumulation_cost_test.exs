@@ -60,17 +60,22 @@ defmodule Macaw.Data.LinearAccumulationCostTest do
   defp unheld(ids), do: Enum.map(ids, &{:retract, :not_held, %{"id" => &1, "v" => 0}})
 
   # The reductions and words of the drain, each a fault, its errors the ones expected, in
-  # order.
+  # order: past the 1,000 a push holds, the newest 1,000 after how many were dropped
+  # (macaw_data#364).
   defp per_fault(retractions) do
     push = received(retractions)
     drain = fn -> Push.drain(push, &describe/1) end
     {work, drained} = Work.reductions(drain, native: :normal_schedulers)
     {words, _drained} = Work.words(drain, native: :normal_schedulers)
 
+    faults = retractions |> Enum.concat() |> unheld()
     assert {errors, _push} = Push.take_errors(drained)
-    assert errors == retractions |> Enum.concat() |> unheld()
-    {work / length(errors), words / length(errors)}
+    assert errors == held(faults)
+    {work / length(faults), words / length(faults)}
   end
+
+  defp held(faults) when length(faults) <= 1_000, do: faults
+  defp held(faults), do: [{:dropped, length(faults) - 1_000} | Enum.take(faults, -1_000)]
 
   defp linear!({few_work, few_words}, {work, words}, what) do
     assert work < few_work * @growth, "#{what}, reductions: #{few_work} to #{work}"
@@ -93,7 +98,8 @@ defmodule Macaw.Data.LinearAccumulationCostTest do
     {:ok, push} = Push.receive(push, Push.increment_message(push.ref, 5, retracting([104])))
     push = Push.drain(push, &describe/1)
 
-    assert push.errors == unheld([100, 101, 102, 103]) ++ [{:gap, 4, 4}]
+    assert {errors, _push} = Push.take_errors(push)
+    assert errors == unheld([100, 101, 102, 103]) ++ [{:gap, 4, 4}]
   end
 
   # -- a per batch (spec/02 §1.3) ---------------------------------------------------------

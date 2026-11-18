@@ -1083,7 +1083,7 @@ for generated rows and options, good and bad, new/2 never raises: it answers {:o
 
 The subscriber holds a `Macaw.Data.Source.Push`, a value, not a process: `receive/2` takes each message, `:ignore` for one not under its reference; `snapshot/2` takes a snapshot the holder fetched (§4.1); `drain/2` applies what is buffered; `held/1` is the relation as it stands, the integral of the increments (§2.5); `refetch/1` is `nil`, or why the holder must fetch a snapshot.
 
-**A holder reads a `Push` through its functions, never its fields** (macaw_data#123): `take_errors/1` answers `{errors, push}`, the errors recorded since they were last taken, in the order recorded (a gap, §4.1; a schema `describe` could not answer; a change's fault, §4.2; rows that don't pack, `{:table, faults}`), and the push holding none, so a subscription that lives long holds only what its holder has not read. Taking them changes nothing else. `pending?/1` is whether `drain/2` has anything buffered to apply: a snapshot or an increment received or handed in since the last drain, or increments held back waiting on a gap, which apply once the numbers before them or a snapshot arrive (§4.1). A schema message is cached as it is received, so it leaves nothing pending.
+**A holder reads a `Push` through its functions, never its fields** (macaw_data#123): `take_errors/1` answers `{errors, push}`, the errors recorded since they were last taken, in the order recorded (a gap, §4.1; a schema `describe` could not answer; a change's fault, §4.2; rows that don't pack, `{:table, faults}`), and the push holding none, so a subscription that lives long holds only what its holder has not read. Taking them changes nothing else. **At most the newest 1,000 errors are held** (macaw_data#364). Who knows the bound? Nobody needs to: errors are held for a holder to read, a holder that takes them after each drain is never near it, and one that never takes them gains nothing from the 1,001st, so the bound is the system's, fixed, not a setting. Past it the oldest are dropped and counted, and `take_errors/1` then answers `{:dropped, n}` first, how many were lost, before the 1,000 kept in the order recorded, so what was lost is said, loudly, never silently. They are held newest first, each drain putting its own before those held, so a drain costs its own errors and never those not yet taken, and `take_errors/1` reverses them once; the list is cut back to 1,000 only once it holds twice as many, so a drain's share of the cut is a constant. A drain recording one error costs 1,014 reductions and 1,201 words on the Elixir path with 10 errors untaken and the same with 10,000, where joining its error after those held cost 1,183 and 21,207 with 10,000, and held all 10,000. `pending?/1` is whether `drain/2` has anything buffered to apply: a snapshot or an increment received or handed in since the last drain, or increments held back waiting on a gap, which apply once the numbers before them or a snapshot arrive (§4.1). A schema message is cached as it is received, so it leaves nothing pending.
 
 **Its cache, its position and a drain's count are read the same way** (macaw_data#202). `cache/1` is the `Schema.Cache` the subscription resolves versions through, which a holder describing the source again hands to `new/3`'s `cache:`. `position/1` is the number of the last message taken, a snapshot's position or an increment's number, consumed whether or not its changes applied (§4.1), `0` before any. `drained/1` is how many snapshots and increments the last `drain/2` applied, each taken and merged with no fault recorded for it. Not counted are:
 
@@ -1264,6 +1264,14 @@ for generated holdings in slots and by row count, settled and open, with an iden
 
 ```test:push-retract-cost
 one changed row of a board with a number identity, retracted by it and inserted again, drains in under 40,000 reductions at 2,500 rows and under 100,000 at 250,000; at 28,816 and 250,000 rows, whose chunks hold the same rows, the two counts differ by under 2,000
+```
+
+```test:push-errors-bound
+take_errors/1 answers the errors in the order recorded across generated drains and takes, as before, while 1,000 or fewer are held; past 1,000 the oldest are dropped and the answer begins with {:dropped, n}, then the newest 1,000 in order; taking them starts the count again
+```
+
+```test:push-errors-cost
+a drain recording one error with 10,000 errors recorded and not taken costs under 2,000 reductions, within 50 reductions and 500 words of the same drain with 10, measured on the Elixir path
 ```
 
 ```test:push-fault-cost
