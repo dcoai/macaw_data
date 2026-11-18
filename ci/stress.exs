@@ -6,6 +6,7 @@
 #   elixir ci/stress.exs --rounds 5 --at-once 4
 #   elixir ci/stress.exs -- mix test --only db # the command each run is, after --
 #   elixir ci/stress.exs --transitions PATH    # where the runs' test flips are combined
+#   elixir ci/stress.exs --clean-stale         # remove the copies of runs no longer running
 #   elixir ci/stress.exs --self-test           # the runner's own cases
 #
 # Six concurrent suites found macaw#279 within minutes. Each run gets its own seed, passed
@@ -31,6 +32,16 @@
 # artifact. The summary names it and the `mix surfex.failures --ingest FILE` that brings a
 # flake found under stress into the committed failure history, where `--judge` can judge
 # it (dco-tek/macaw/macaw#390).
+#
+# The slots live under one root in the system's tmp, `stress-<os pid>-<random hex>`, made
+# with `File.mkdir`: a root that already exists is refused, never reused, and another
+# random suffix is tried. Several stress runs at once, from several worktrees or projects,
+# so never share a root, never copy into each other's slots, and never delete each other's
+# copies. A run removes its own root, and only its own, however it ends: every run passes,
+# one fails, a slot doesn't compile, the runner itself crashes, or SIGTERM. The summary
+# names it. A run killed outright (SIGKILL, Ctrl-C) leaves its root, about a gigabyte: each
+# run lists the roots whose pid no longer runs, and `--clean-stale` removes them, never
+# done by default (dco-tek/macaw/macaw#395).
 #
 # Exit 0 when every run passes, 1 naming each failed run's seed, failing tests and output's
 # tail, 2 on bad arguments.
@@ -215,6 +226,217 @@ defmodule Stress do
   def system([exe | args], dir, env),
     do: System.cmd(exe, args, cd: dir, env: env, stderr_to_stdout: true)
 
+  @root ~r/^stress-(?:self-test-)?(\d+)-[0-9a-f]+$/
+
+  @doc "A root's random suffix: 6 random bytes, lowercase hex."
+  def suffix, do: :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
+
+  @doc """
+  Make a root of this run's own under `tmp`, `<prefix>-<os pid>-<suffix>`, with
+  `File.mkdir`, so a root that already exists is refused rather than shared: on `:eexist`
+  another suffix is drawn from `suffix` (a fun) and tried, the refused one never reused.
+  Answers `{:ok, root}` or `{:error, {root, reason}}`.
+  """
+  def make_root(tmp, prefix, suffix \\ &suffix/0) do
+    root = Path.join(tmp, "#{prefix}-#{System.pid()}-#{suffix.()}")
+
+    case File.mkdir(root) do
+      :ok -> {:ok, root}
+      {:error, :eexist} -> make_root(tmp, prefix, suffix)
+      {:error, reason} -> {:error, {root, reason}}
+    end
+  end
+
+  @doc """
+  Make a root (`make_root/3`), answer `body.(root)` and remove the root, the one this run
+  made and no other, however `body` ends. `body` runs in a process of its own, so a crash in
+  it still reaches the removal: then the answer is `{:crashed, reason}`. A SIGTERM while
+  `body` runs removes the root and halts with status 143. Answers `{:ok, root, answer}` or
+  `{:error, {root, reason}}` when no root could be made.
+  """
+  def with_root(tmp, prefix, body, suffix \\ &suffix/0) do
+    with {:ok, root} <- make_root(tmp, prefix, suffix) do
+      {:ok, trap} = System.trap_signal(:sigterm, fn -> terminated(root) end)
+      parent = self()
+      token = make_ref()
+      {pid, ref} = spawn_monitor(fn -> send(parent, {token, body.(root)}) end)
+
+      answer =
+        receive do
+          {^token, answer} ->
+            Process.demonitor(ref, [:flush])
+            answer
+
+          {:DOWN, ^ref, :process, ^pid, reason} ->
+            {:crashed, reason}
+        end
+
+      remove(root)
+      System.untrap_signal(:sigterm, trap)
+      {:ok, root, answer}
+    end
+  end
+
+  defp remove(root) do
+    File.rm_rf!(root)
+    :ok
+  end
+
+  # SIGTERM: the root goes, then the VM, with a shell's status for the signal, 128 + 15.
+  defp terminated(root) do
+    remove(root)
+    IO.puts(:stderr, "stress: SIGTERM; this run's copies were in #{root}, now removed")
+    System.halt(143)
+  end
+
+  @doc "Whether the OS process `pid` (a string) is running."
+  def alive?(pid), do: match?({_, 0}, System.cmd("ps", ["-p", pid], stderr_to_stdout: true))
+
+  @doc """
+  The roots under `tmp` whose run is gone: named `stress-<pid>-<hex>` (or a self-test's
+  `stress-self-test-<pid>-<hex>`), with `alive?.(pid)` false. Sorted paths.
+  """
+  def stale_roots(tmp, alive? \\ &alive?/1) do
+    for name <- Enum.sort(File.ls!(tmp)),
+        [_, pid] <- [Regex.run(@root, name)],
+        File.dir?(Path.join(tmp, name)),
+        not alive?.(pid),
+        do: Path.join(tmp, name)
+  end
+
+  @doc "The summary's word on stale roots: `nil` when there are none."
+  def stale_summary([]), do: nil
+
+  def stale_summary(stale) do
+    "stress: #{length(stale)} root(s) left by runs no longer running; " <>
+      "remove them with elixir ci/stress.exs --clean-stale\n" <>
+      Enum.map_join(stale, "\n", &"  #{&1}")
+  end
+
+  @doc """
+  One stress run, in `root`: the slots, their compiles, the runs and the combined
+  transitions, printing as it goes. Answers the exit status, 0 or 1.
+  """
+  def run(root, command, %{rounds: rounds, at_once: at_once, transitions: transitions}) do
+    IO.puts("stress: this run's copies are in #{root}, removed when it ends")
+    slots = slots(File.cwd!(), Path.join(root, "slots"), at_once)
+    # Each run's flips, outside its slot (dco-tek/macaw/macaw#390).
+    outs = Path.join(root, "transitions")
+    target = Path.expand(transitions)
+
+    # Each slot is compiled once, one at a time, so no run compiles and none races another.
+    case Enum.find_value(slots, &compile_failure/1) do
+      nil ->
+        runs(slots, outs, target, command, rounds, at_once)
+
+      output ->
+        IO.puts(output)
+        1
+    end
+  end
+
+  defp compile_failure(slot) do
+    case System.cmd("mix", ["compile"],
+           cd: slot,
+           env: [{"MIX_ENV", System.get_env("MIX_ENV", "test")}],
+           stderr_to_stdout: true
+         ) do
+      {_output, 0} -> nil
+      {output, _status} -> output
+    end
+  end
+
+  defp runs(slots, outs, target, command, rounds, at_once) do
+    seeds = Stream.repeatedly(fn -> :rand.uniform(1_000_000) end)
+
+    run = fn command, slot, i ->
+      system(command, Enum.at(slots, slot), [{"SURFEX_TRANSITIONS_OUT", run_out(outs, i)}])
+    end
+
+    failed = stress(command, rounds, at_once, seeds, run)
+    runs = rounds * at_once
+    flips = combine(Enum.map(1..runs, &run_out(outs, &1)), target)
+
+    case failed do
+      [] ->
+        IO.puts(
+          "stress: #{runs} runs of #{Enum.join(command, " ")}, #{at_once} at once, each in its own copy: all passed"
+        )
+
+        IO.puts(transitions_summary(flips, target))
+        0
+
+      failed ->
+        for run <- failed, do: IO.puts(report(run, command))
+
+        IO.puts("stress: the failing tests, each with the number of runs it failed in")
+
+        case tally(failed) do
+          [] -> IO.puts("  none named; read each run's output above")
+          tally -> for {test, runs} <- tally, do: IO.puts("  #{runs}× #{test}")
+        end
+
+        IO.puts("stress: #{length(failed)} of #{runs} runs failed")
+        IO.puts(transitions_summary(flips, target))
+        1
+    end
+  end
+
+  @doc "The script: `argv` in, the exit status out."
+  def main(["--self-test"]) do
+    case self_test() do
+      [] ->
+        IO.puts("stress.exs self-test: ok")
+        0
+
+      failures ->
+        Enum.each(failures, &IO.puts(:stderr, &1))
+        1
+    end
+  end
+
+  def main(["--clean-stale"]) do
+    stale = stale_roots(System.tmp_dir!())
+    Enum.each(stale, &File.rm_rf!/1)
+    IO.puts("stress: removed #{length(stale)} stale root(s)")
+    Enum.each(stale, &IO.puts("  #{&1}"))
+    0
+  end
+
+  def main(argv) do
+    case parse(argv) do
+      {:error, words} ->
+        IO.puts(:stderr, words)
+        2
+
+      {:ok, opts, command} ->
+        tmp = System.tmp_dir!()
+        stale = stale_roots(tmp)
+
+        case with_root(tmp, "stress", &run(&1, command, opts)) do
+          {:ok, root, status} ->
+            status = ended(status)
+            IO.puts(removed_summary(root))
+            if summary = stale_summary(stale), do: IO.puts(summary)
+            status
+
+          {:error, {root, reason}} ->
+            IO.puts(:stderr, "stress: can't make #{root}: #{:file.format_error(reason)}")
+            1
+        end
+    end
+  end
+
+  @doc "The summary's word on this run's root."
+  def removed_summary(root), do: "stress: this run's copies were in #{root}, now removed"
+
+  defp ended(status) when is_integer(status), do: status
+
+  defp ended({:crashed, reason}) do
+    IO.puts(:stderr, "stress: the runner crashed: #{inspect(reason)}")
+    1
+  end
+
   @doc "The runner's own cases: `[]` when every case holds, else one line per failure."
   def self_test do
     seeds = Stream.iterate(1, &(&1 + 1))
@@ -231,38 +453,10 @@ defmodule Stress do
       {"", 0}
     end
 
-    root = Path.join(System.tmp_dir!(), "stress-self-test-#{System.unique_integer([:positive])}")
-    from = Path.join(root, "from")
-    File.mkdir_p!(Path.join([from, "tmp", "x"]))
-    File.mkdir_p!(Path.join([from, "lib"]))
-    File.write!(Path.join(from, "mix.exs"), "x")
-    File.write!(Path.join([from, "lib", "a.ex"]), "a")
-    copied = slots(from, Path.join(root, "slots"), 2)
-
-    copies? =
-      length(copied) == 2 and
-        Enum.all?(copied, &(File.read(Path.join(&1, "mix.exs")) == {:ok, "x"})) and
-        Enum.all?(copied, &(File.read(Path.join([&1, "lib", "a.ex"])) == {:ok, "a"})) and
-        not Enum.any?(copied, &File.exists?(Path.join(&1, "tmp")))
-
-    # Three runs' transitions: the first and third flipped, the second wrote no file.
-    outs = Path.join(root, "transitions")
-    File.mkdir_p!(outs)
-    File.write!(run_out(outs, 1), ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n))
-    File.write!(run_out(outs, 3), ~s({"test":"a","to":"passed"}\n))
-    combined = Path.join([root, "build", "surfex", "stress-transitions.out"])
-    flips = combine(Enum.map(1..3, &run_out(outs, &1)), combined)
-
-    combines? =
-      flips == 3 and
-        File.read(combined) ==
-          {:ok,
-           ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n{"test":"a","to":"passed"}\n)}
-
-    empty = Path.join([root, "none", "stress-transitions.out"])
-    empty? = combine([run_out(outs, 2)], empty) == 0 and File.read(empty) == {:ok, ""}
-
-    File.rm_rf!(root)
+    # The cases that write files, in a root of the self-test's own, removed after.
+    {:ok, root, files} = with_root(System.tmp_dir!(), "stress-self-test", &file_cases/1)
+    root_removed? = not File.exists?(root)
+    %{copies?: copies?, combines?: combines?, empty?: empty?} = files
 
     buried =
       Enum.join(
@@ -324,6 +518,18 @@ defmodule Stress do
       {"the runs' transitions combine into one file, in run order, a run without one adding none",
        combines?},
       {"no run flipping still writes the combined file, empty", empty?},
+      {"two invocations at once get distinct roots, stress-<os pid>-<12 hex>", files.distinct?},
+      {"a root that already exists is refused, not reused: another suffix is tried",
+       files.refused?},
+      {"a failed run's root, and a crashed one's, is removed, and no other root", files.removed?},
+      {"the self-test's own root is removed", root_removed?},
+      {"stale roots are those whose pid no longer runs, self-tests' too", files.stale?},
+      {"a running pid is alive, an exited one is not", files.alive?},
+      {"the summary names the stale roots and --clean-stale, and says nothing of none",
+       stale_summary([]) == nil and stale_summary(["/t/stress-1-0a"]) =~ "--clean-stale" and
+         stale_summary(["/t/stress-1-0a"]) =~ "/t/stress-1-0a"},
+      {"the summary names this run's root",
+       removed_summary("/t/stress-1-0a") =~ "/t/stress-1-0a"},
       {"the summary names the combined file, and the ingest to run when a test flipped",
        transitions_summary(2, "/p/t.out") =~ "2 test flip(s) in /p/t.out" and
          transitions_summary(2, "/p/t.out") =~ "mix surfex.failures --ingest /p/t.out" and
@@ -343,80 +549,122 @@ defmodule Stress do
 
     for {name, false} <- cases, do: "self-test failed: #{name}"
   end
+
+  defp file_cases(root) do
+    from = Path.join(root, "from")
+    File.mkdir_p!(Path.join([from, "tmp", "x"]))
+    File.mkdir_p!(Path.join([from, "lib"]))
+    File.write!(Path.join(from, "mix.exs"), "x")
+    File.write!(Path.join([from, "lib", "a.ex"]), "a")
+    copied = slots(from, Path.join(root, "slots"), 2)
+
+    copies? =
+      length(copied) == 2 and
+        Enum.all?(copied, &(File.read(Path.join(&1, "mix.exs")) == {:ok, "x"})) and
+        Enum.all?(copied, &(File.read(Path.join([&1, "lib", "a.ex"])) == {:ok, "a"})) and
+        not Enum.any?(copied, &File.exists?(Path.join(&1, "tmp")))
+
+    # Three runs' transitions: the first and third flipped, the second wrote no file.
+    outs = Path.join(root, "transitions")
+    File.mkdir_p!(outs)
+    File.write!(run_out(outs, 1), ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n))
+    File.write!(run_out(outs, 3), ~s({"test":"a","to":"passed"}\n))
+    combined = Path.join([root, "build", "surfex", "stress-transitions.out"])
+    flips = combine(Enum.map(1..3, &run_out(outs, &1)), combined)
+
+    combines? =
+      flips == 3 and
+        File.read(combined) ==
+          {:ok,
+           ~s({"test":"a","to":"failed"}\n{"test":"b","to":"failed"}\n{"test":"a","to":"passed"}\n)}
+
+    empty = Path.join([root, "none", "stress-transitions.out"])
+    empty? = combine([run_out(outs, 2)], empty) == 0 and File.read(empty) == {:ok, ""}
+
+    Map.merge(%{copies?: copies?, combines?: combines?, empty?: empty?}, root_cases(root))
+  end
+
+  # The roots' cases, under `tmp`, a root of the self-test's own standing in for the
+  # system's tmp.
+  defp root_cases(tmp) do
+    pid = System.pid()
+    named = ~r/^stress-#{pid}-[0-9a-f]{12}$/
+
+    # Two invocations at once.
+    [{:ok, a}, {:ok, b}] =
+      [fn -> make_root(tmp, "stress") end, fn -> make_root(tmp, "stress") end]
+      |> Enum.map(&Task.async/1)
+      |> Enum.map(&Task.await/1)
+
+    distinct? =
+      a != b and File.dir?(a) and File.dir?(b) and Path.basename(a) =~ named and
+        Path.basename(b) =~ named
+
+    # A root that already exists, another run's, is refused: the next suffix is drawn.
+    theirs = Path.join(tmp, "stress-#{pid}-0000")
+    File.mkdir!(theirs)
+    File.write!(Path.join(theirs, "theirs"), "theirs")
+    {:ok, suffixes} = Agent.start_link(fn -> ["0000", "0000", "0001"] end)
+    next = fn -> Agent.get_and_update(suffixes, fn [s | rest] -> {s, rest} end) end
+    mine = make_root(tmp, "stress", next)
+
+    refused? =
+      mine == {:ok, Path.join(tmp, "stress-#{pid}-0001")} and
+        File.read(Path.join(theirs, "theirs")) == {:ok, "theirs"} and
+        File.mkdir(theirs) == {:error, :eexist}
+
+    # A failed run, and a crashed one, remove their root, and only theirs.
+    {:ok, failed, 1} =
+      with_root(tmp, "stress", fn root ->
+        File.mkdir_p!(Path.join([root, "slots", "slot-0"]))
+        1
+      end)
+
+    {:ok, crashed, {:crashed, :boom}} =
+      with_root(tmp, "stress", fn root ->
+        File.mkdir_p!(Path.join([root, "slots", "slot-0"]))
+        exit(:boom)
+      end)
+
+    removed? =
+      not File.exists?(failed) and not File.exists?(crashed) and failed != crashed and
+        File.read(Path.join(theirs, "theirs")) == {:ok, "theirs"} and File.dir?(a)
+
+    # Stale roots: a root whose pid runs is not stale; one whose pid doesn't is, a
+    # self-test's too; a name that isn't a root's, or a file, is never one.
+    stale = Path.join(tmp, "stale")
+    File.mkdir!(stale)
+    gone = "4194305"
+
+    for name <- [
+          "stress-#{pid}-0a",
+          "stress-#{gone}-0b",
+          "stress-self-test-#{gone}-0c",
+          "stress-#{gone}-zz",
+          "stress-#{gone}",
+          "other"
+        ],
+        do: File.mkdir!(Path.join(stale, name))
+
+    File.write!(Path.join(stale, "stress-#{gone}-0d"), "")
+    alive? = fn p -> p == pid end
+
+    stale? =
+      stale_roots(stale, alive?) ==
+        [Path.join(stale, "stress-#{gone}-0b"), Path.join(stale, "stress-self-test-#{gone}-0c")]
+
+    # A shell's pid, once it has exited, no longer runs.
+    {shell, 0} = System.cmd("sh", ["-c", "echo $$"])
+    alive_real? = alive?(pid) and not alive?(String.trim(shell))
+
+    %{
+      distinct?: distinct?,
+      refused?: refused?,
+      removed?: removed?,
+      stale?: stale?,
+      alive?: alive_real?
+    }
+  end
 end
 
-case System.argv() do
-  ["--self-test"] ->
-    case Stress.self_test() do
-      [] ->
-        IO.puts("stress.exs self-test: ok")
-
-      failures ->
-        Enum.each(failures, &IO.puts(:stderr, &1))
-        System.halt(1)
-    end
-
-  argv ->
-    case Stress.parse(argv) do
-      {:error, words} ->
-        IO.puts(:stderr, words)
-        System.halt(2)
-
-      {:ok, %{rounds: rounds, at_once: at_once, transitions: transitions}, command} ->
-        root = Path.join(System.tmp_dir!(), "stress-#{System.unique_integer([:positive])}")
-        slots = Stress.slots(File.cwd!(), Path.join(root, "slots"), at_once)
-        # Each run's flips, outside its slot (dco-tek/macaw/macaw#390).
-        outs = Path.join(root, "transitions")
-        target = Path.expand(transitions)
-
-        # Each slot is compiled once, one at a time, so no run compiles and none races another.
-        for slot <- slots do
-          {output, status} =
-            System.cmd("mix", ["compile"],
-              cd: slot,
-              env: [{"MIX_ENV", System.get_env("MIX_ENV", "test")}],
-              stderr_to_stdout: true
-            )
-
-          if status != 0 do
-            IO.puts(output)
-            System.halt(1)
-          end
-        end
-
-        seeds = Stream.repeatedly(fn -> :rand.uniform(1_000_000) end)
-
-        run = fn command, slot, i ->
-          env = [{"SURFEX_TRANSITIONS_OUT", Stress.run_out(outs, i)}]
-          Stress.system(command, Enum.at(slots, slot), env)
-        end
-
-        failed = Stress.stress(command, rounds, at_once, seeds, run)
-        runs = rounds * at_once
-        flips = Stress.combine(Enum.map(1..runs, &Stress.run_out(outs, &1)), target)
-        File.rm_rf!(root)
-
-        case failed do
-          [] ->
-            IO.puts(
-              "stress: #{runs} runs of #{Enum.join(command, " ")}, #{at_once} at once, each in its own copy: all passed"
-            )
-
-            IO.puts(Stress.transitions_summary(flips, target))
-
-          failed ->
-            for run <- failed, do: IO.puts(Stress.report(run, command))
-
-            IO.puts("stress: the failing tests, each with the number of runs it failed in")
-
-            case Stress.tally(failed) do
-              [] -> IO.puts("  none named; read each run's output above")
-              tally -> for {test, runs} <- tally, do: IO.puts("  #{runs}× #{test}")
-            end
-
-            IO.puts("stress: #{length(failed)} of #{runs} runs failed")
-            IO.puts(Stress.transitions_summary(flips, target))
-            System.halt(1)
-        end
-    end
-end
+System.halt(Stress.main(System.argv()))
