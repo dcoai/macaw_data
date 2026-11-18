@@ -332,6 +332,16 @@ two views of one chunk at different first slots that keep the same rows counted 
 a chunk whose span ends at or before complete_until is settled and one at or after it open; with no complete_until, a chunk of rows with no window value and a table aligned by row count, every chunk is open
 ```
 
+- **The change says which chunks it wrote** (macaw_data#378). `Table.apply_changed(table, change)` is `apply/2` answering `{table, faults, unheld, %{changed: changed, dropped: dropped}}` too: `changed` is each chunk left with rows whose `{id, version}` the table did not hold before, in the table's order, and `dropped` each id the table held that it no longer does. Each place a change writes, lays or drops a chunk records its id, with its version before, and the answer is resolved in the pass the apply makes over its chunks anyway, which now looks once at each chunk the change didn't write and passes it over: so the answer costs the chunks written, not the table's. A view made whole (§1.1.1) is a chunk written. `apply/2` answers as before.
+
+```test:apply-changed
+for generated holdings in slots of 1 to 5, settled and open, by row count and of no origin, trimmed or not, and changes of retractions, range replacements with and without identities, late rows and rows of new slots, apply_changed/2 answers apply/2's table, faults and unheld count, and changed and dropped are exactly the difference between the table's {id, version} chunks before and after, changed in the table's order; a change that doesn't pack, and an empty one, change nothing, and a chunk losing every row is dropped
+```
+
+```test:apply-changed-cost
+answering what a one-row change wrote costs, beyond apply/2, under 200 reductions at 32 and at 1,000 chunks, within 100 of each other, measured on the Elixir path
+```
+
 ```test:table-apply
 apply/2 writes an open chunk's new contents and a settled chunk's delta, leaving its base; an insertion into a slot with no chunk starts one in slot order; a chunk wholly inside an unrestricted replacement is replaced outright; a table with no window field takes changes directly and appends insertions to its last chunk; retraction faults and unheld counts are §4.2's
 ```
@@ -1109,6 +1119,12 @@ The subscriber holds a `Macaw.Data.Source.Push`, a value, not a process: `receiv
 - increments still waiting behind a gap.
 
 An increment applied once its gap fills counts in the drain that applies it. The count is `0` before any drain, and each drain counts afresh.
+
+**A drain says which chunks it changed** (macaw_data#378): `changed(push)` answers `%{changed: [{id, version}], dropped: [id]}` for the last drain, with what any `trim/2` since dropped: each chunk held now whose `{Chunk.id/1, Chunk.version/1}` was not held when the drain began, and each id held then and not now, each once, in no set order. It is what comparing the holding's chunks before and after finds, learned as the drain goes, from each increment's `Table.apply_changed/2` answer (§1.1.4), the chunks the limit's trim drops and, where a snapshot is taken or the holding is laid again under a new schema, every chunk of both. So a holder that publishes or routes new chunk versions (macaw#108) reads them from the drain, never by comparing every chunk. Before any drain it is `%{changed: [], dropped: []}`.
+
+```test:push-changed
+for generated holdings in event time and by row count at a limit, and drains of several increments (insertions in order and late, retractions, range replacements) and snapshots, with gaps, changed/1 is exactly the difference between the holding's {id, version} chunks before the drain and after it, and after a trim/2 that follows
+```
 
 **A holder whose window slides trims its holding** (macaw_data#123): `trim(push, from)` answers `{:ok, push}` without the held chunks wholly before `from` in the window field's order, or `{:error, [{[:from], {:type, type}}]}` for a `from` not of the window field's type (a time of any kind for a `:time` field, compared on the instant scale, §2.4; a number for a `:number` one); `trim!/2` raises.
 - **Only whole chunks are dropped:** each chunk whose every window value is before `from`, through `Table.trim/2` over those chunks' rows (§1.1.1), so nothing is copied or cut and every chunk kept is the same chunk, by id and version (§1.1.3). A chunk straddling `from` is kept whole, since finishing trims its rows (§2.4). The held rows are in the window field's order (a row of no window value last), so what is kept is a suffix holding every row at or after `from`.

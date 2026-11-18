@@ -11,12 +11,16 @@ defmodule Macaw.Data.Table.Apply do
   alias Macaw.Data.Table.{Bitmap, Chunk, Column, Delta, Identity, Origin}
 
   @doc false
-  # `{chunks, next, faults, unheld, index}`: the table's whole chunks after the change, the
-  # source position after its last row, the faults in order, the retractions a thinned
-  # holding lacks, and the holding's identity index kept in step (`Table.Identity`),
-  # `nil` for a table not indexed. `change.index` is that index of the chunks given, or
-  # `nil`; only a table laid by row count under a source's origin is indexed.
-  def run(%{header: header, origin: origin, chunks: chunks, next: next}, change) do
+  # `{chunks, next, faults, unheld, index, changes}`: the table's whole chunks after the
+  # change, the source position after its last row, the faults in order, the retractions a
+  # thinned holding lacks, the holding's identity index kept in step (`Table.Identity`),
+  # `nil` for a table not indexed, and the chunks the change wrote (macaw_data#378):
+  # `%{changed: [{id, version}], dropped: [id], before: [{id, version | :new}]}`, `before`
+  # each id written with its version before the change. `change.index` is that index of the
+  # chunks given, or `nil`; only a table laid by row count under a source's origin is
+  # indexed. `written` is the chunks already written before the change, each id with its
+  # version before (`Reshape`'s views made whole).
+  def run(%{header: header, origin: origin, chunks: chunks, next: next} = table, change) do
     schema = change.schema
 
     ctx = %{
@@ -51,6 +55,7 @@ defmodule Macaw.Data.Table.Apply do
           faults: [],
           unheld: 0,
           touched: MapSet.new(),
+          written: Map.get(table, :written, %{}),
           index: Map.get(change, :index),
           gone: %{},
           deltas: %{},
@@ -67,13 +72,72 @@ defmodule Macaw.Data.Table.Apply do
         state = Enum.reduce(replace, state, &range(&1, &2, ctx))
         state = insert(insert, state, Map.put(ctx, :packed, packed))
         state = with_deltas(state)
-        chunks = Enum.map(state.chunks, &compacted(&1, state.touched))
-        {chunks, state.next, Enum.reverse(state.faults), state.unheld, state.index}
+        {chunks, changes} = finished(state)
+        {chunks, state.next, Enum.reverse(state.faults), state.unheld, state.index, changes}
 
       {:error, faults} ->
-        {chunks, next, [{:table, faults}], 0, Map.get(change, :index)}
+        written = Map.get(table, :written, %{})
+        {chunks, changes} = finished(%{chunks: chunks, touched: MapSet.new(), written: written})
+        {chunks, next, [{:table, faults}], 0, Map.get(change, :index), changes}
     end
   end
+
+  # The chunks compacted where due, and what the change wrote, answered in the same pass
+  # (macaw_data#378): each chunk written that is left with rows and a version it didn't have
+  # before is changed, with that version; each id written that no chunk left with rows
+  # holds is dropped, unless the table didn't hold it before (a chunk laid and then named
+  # again, as a chunk of no origin is by its digest). So the answer costs a lookup a chunk
+  # beside the compaction's, and
+  # the chunks the change wrote.
+  # Every chunk compaction can take was written (`touched` is a subset of `written`), so
+  # a chunk the change didn't write is passed over after one lookup, and a change that
+  # wrote nothing passes over none.
+  defp finished(%{written: written} = state) when map_size(written) == 0,
+    do: {state.chunks, %{changed: [], dropped: [], before: []}}
+
+  defp finished(%{written: written} = state) do
+    {chunks, {changed, seen}} =
+      Enum.map_reduce(state.chunks, {[], %{}}, fn chunk, {changed, seen} = acc ->
+        id = Chunk.id(chunk)
+
+        case written do
+          %{^id => before} ->
+            chunk = compacted(chunk, state.touched)
+            {chunk, seen_written(chunk, id, before, changed, seen)}
+
+          _unwritten ->
+            {chunk, acc}
+        end
+      end)
+
+    dropped = for {id, before} <- written, before != :new, not is_map_key(seen, id), do: id
+    {chunks, %{changed: Enum.reverse(changed), dropped: dropped, before: Map.to_list(written)}}
+  end
+
+  defp seen_written(chunk, id, before, changed, seen) do
+    case Chunk.size(chunk) do
+      0 ->
+        {changed, seen}
+
+      _rows ->
+        version = Chunk.version(chunk)
+        changed = if version === before, do: changed, else: [{id, version} | changed]
+        {changed, Map.put(seen, id, true)}
+    end
+  end
+
+  # A chunk the change writes again or drops, recorded by its id with its version before,
+  # the first time; a chunk it lays new, by its id alone.
+  defp wrote(state, chunk), do: %{state | written: wrote_into(state.written, chunk)}
+
+  defp wrote_into(written, chunk),
+    do: Map.put_new(written, Chunk.id(chunk), Chunk.version(chunk))
+
+  defp laid_new(state, chunks),
+    do: %{
+      state
+      | written: Enum.reduce(chunks, state.written, &Map.put_new(&2, Chunk.id(&1), :new))
+    }
 
   # Rows given as the edge reads them, as `Delivery.table/2` packs: a time column's ISO
   # strings, dates and naive times as `DateTime`s, a category's atom as its string. Each
@@ -382,6 +446,7 @@ defmodule Macaw.Data.Table.Apply do
   # packed again; no chunk when none is left. With how many chunks are then laid. Late
   # rows it holds as side rows are merged into its base first, which reads as it does.
   defp cut(state, n, chunk, gone, ctx) do
+    state = wrote(state, chunk)
     chunk = Chunk.compact(chunk)
 
     case Chunk.without_rows(chunk, gone) do
@@ -411,7 +476,8 @@ defmodule Macaw.Data.Table.Apply do
     do: %{
       state
       | deltas: Map.put(state.deltas, k, delta),
-        touched: MapSet.put(state.touched, Chunk.id(chunk))
+        touched: MapSet.put(state.touched, Chunk.id(chunk)),
+        written: wrote_into(state.written, chunk)
     }
 
   # Every settled chunk the increment changed, its delta read into it once.
@@ -485,11 +551,12 @@ defmodule Macaw.Data.Table.Apply do
 
     # Each chunk with its place `k`; `deltas` the composed deltas by the places the chunks
     # are laid at now, `n` the place of the next.
-    {chunks, _n, touched, index, deltas} =
+    {chunks, _n, touched, index, deltas, written} =
       state.chunks
       |> Enum.with_index()
-      |> Enum.reduce({[], 0, state.touched, state.index, %{}}, fn {chunk, k}, acc ->
-        {chunks, n, touched, index, deltas} = acc
+      |> Enum.reduce({[], 0, state.touched, state.index, %{}, state.written}, fn {chunk, k},
+                                                                                 acc ->
+        {chunks, n, touched, index, deltas, written} = acc
 
         cond do
           not reaches?(chunk, r, ctx) ->
@@ -499,12 +566,13 @@ defmodule Macaw.Data.Table.Apply do
                 :error -> deltas
               end
 
-            {[chunk | chunks], n + 1, touched, index, deltas}
+            {[chunk | chunks], n + 1, touched, index, deltas, written}
 
           # Replaced outright: its slot holds exactly the replacement's rows, inserted next.
           # Its rows are read as its delta so far leaves them, to forget them.
           whole?(chunk, r, ctx) ->
-            {chunks, n, touched, unindexed(index, as_read(state, k, chunk), ctx), deltas}
+            index = unindexed(index, as_read(state, k, chunk), ctx)
+            {chunks, n, touched, index, deltas, wrote_into(written, chunk)}
 
           settled?(chunk, ctx) ->
             # The predicate reads the base on read; the side chunk, in memory and inserted
@@ -514,7 +582,8 @@ defmodule Macaw.Data.Table.Apply do
             side = Enum.reject(delta.side, &Delta.matches?(&1, predicate, ctx.time))
             predicates = delta.predicates ++ [predicate]
             deltas = Map.put(deltas, n, %{delta | predicates: predicates, side: side})
-            {[chunk | chunks], n + 1, MapSet.put(touched, Chunk.id(chunk)), index, deltas}
+            touched = MapSet.put(touched, Chunk.id(chunk))
+            {[chunk | chunks], n + 1, touched, index, deltas, wrote_into(written, chunk)}
 
           true ->
             {gone, rows} =
@@ -524,12 +593,20 @@ defmodule Macaw.Data.Table.Apply do
               |> Enum.split_with(&Delta.matches?(&1, predicate, ctx.time))
 
             index = Enum.reduce(gone, index, &forget(&2, &1, Chunk.id(chunk), ctx))
-            written = rewritten(chunk, rows, ctx)
-            {Enum.reverse(written, chunks), n + length(written), touched, index, deltas}
+            laid = rewritten(chunk, rows, ctx)
+            written = wrote_into(written, chunk)
+            {Enum.reverse(laid, chunks), n + length(laid), touched, index, deltas, written}
         end
       end)
 
-    %{state | chunks: Enum.reverse(chunks), touched: touched, index: index, deltas: deltas}
+    %{
+      state
+      | chunks: Enum.reverse(chunks),
+        touched: touched,
+        index: index,
+        deltas: deltas,
+        written: written
+    }
   end
 
   # The index without a chunk's rows, or one row of a chunk.
@@ -630,7 +707,10 @@ defmodule Macaw.Data.Table.Apply do
 
         # The deltas of the chunks after it move up a place with them.
         deltas = Map.new(state.deltas, fn {k, d} -> {if(k >= at, do: k + 1, else: k), d} end)
-        %{state | chunks: List.insert_at(state.chunks, at, chunk), deltas: deltas}
+
+        laid_new(%{state | chunks: List.insert_at(state.chunks, at, chunk), deltas: deltas}, [
+          chunk
+        ])
 
       k ->
         chunk = Enum.at(state.chunks, k)
@@ -643,7 +723,7 @@ defmodule Macaw.Data.Table.Apply do
           {keyed, group} = sorted(keyed)
 
           %{
-            state
+            wrote(state, chunk)
             | chunks: List.replace_at(state.chunks, k, written(chunk, keyed, group, rows, ctx))
           }
         end
@@ -681,12 +761,14 @@ defmodule Macaw.Data.Table.Apply do
               {put_delta(state, k, chunk, %{delta | side: delta.side ++ group}), written, new}
             else
               {keyed, group} = sorted(keyed)
+              state = wrote(state, chunk)
               {state, Map.put(written, k, written(chunk, keyed, group, rows, ctx)), new}
             end
         end
       end)
 
-    state |> rewritten_at(written) |> laid(Enum.reverse(new))
+    new = Enum.reverse(new)
+    state |> rewritten_at(written) |> laid(new) |> laid_new(new)
   end
 
   defp new_chunk(slot, keyed, rows, ctx) do
@@ -806,6 +888,7 @@ defmodule Macaw.Data.Table.Apply do
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
       |> Map.new(fn {k, rows} -> {k, late_rows(elem(chunks, k), rows, ctx)} end)
 
+    state = Enum.reduce(Map.keys(written), state, &wrote(&2, elem(chunks, &1)))
     state = rewritten_at(state, written)
     touched = Enum.reduce(written, state.touched, fn {_k, c}, t -> MapSet.put(t, Chunk.id(c)) end)
     chunks = List.to_tuple(state.chunks)
@@ -912,6 +995,7 @@ defmodule Macaw.Data.Table.Apply do
         {k, written}
       end)
 
+    state = Enum.reduce(Map.keys(written), state, &wrote(&2, elem(chunks, &1)))
     state = rewritten_at(state, written)
     chunks = List.to_tuple(state.chunks)
 
@@ -1135,7 +1219,8 @@ defmodule Macaw.Data.Table.Apply do
           {head ++ new, state.next + length(rows), state}
       end
 
-    %{state | chunks: kept ++ laid, next: next}
+    state = Enum.reduce(last, state, &wrote(&2, &1))
+    laid_new(%{state | chunks: kept ++ laid, next: next}, laid)
   end
 
   # The rows appended indexed under the chunks they went to, in order: `into` the one chunk

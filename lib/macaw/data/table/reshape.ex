@@ -115,29 +115,51 @@ defmodule Macaw.Data.Table.Reshape do
       end)
 
   def apply(%Table{} = table, change) when is_map(change) do
-    {table, faults, unheld, nil} = apply_indexed(table, Map.delete(change, :index), nil)
+    {table, faults, unheld, nil, _changes} = applied(table, Map.delete(change, :index), nil)
     {table, faults, unheld}
   end
 
+  def apply_changed(%Table{} = table, change) when is_map(change) do
+    {table, faults, unheld, nil, changes} = applied(table, Map.delete(change, :index), nil)
+    {table, faults, unheld, Map.delete(changes, :before)}
+  end
+
+  def apply_tracked(%Table{} = table, change, index) when is_map(change),
+    do: applied(table, change, index)
+
   def apply_indexed(%Table{} = table, change, index) when is_map(change) do
+    {table, faults, unheld, index, _changes} = applied(table, change, index)
+    {table, faults, unheld, index}
+  end
+
+  # The change applied, with the holder's index kept in step, and the chunks it wrote:
+  # `{table, faults, unheld, index, %{changed: [{id, version}], dropped: [id]}}`
+  # (macaw_data#378). A view made whole is a chunk written.
+  def applied(%Table{} = table, change, index) when is_map(change) do
     change =
       Map.merge(
         %{insert: [], retract: [], replace: [], schema: nil, settled: nil, thinned: false},
         change
       )
 
-    chunks = whole(table)
+    {chunks, written} = whole_written(table)
 
-    {chunks, next, faults, unheld, index} =
+    {chunks, next, faults, unheld, index, changes} =
       Macaw.Data.Table.Apply.run(
-        %{header: header(table), origin: table.origin, chunks: chunks, next: table.next},
+        %{
+          header: header(table),
+          origin: table.origin,
+          chunks: chunks,
+          next: table.next,
+          written: written
+        },
         Map.put(change, :index, index)
       )
 
     applied = with_chunks(table, chunks, next)
 
     {%Table{applied | sorted: applied_sorted(table, applied, change, faults)}, faults, unheld,
-     index}
+     index, changes}
   end
 
   # The column a table is still sorted by once a change is applied (macaw_data#261). A
@@ -174,23 +196,34 @@ defmodule Macaw.Data.Table.Reshape do
   # are cut where they lie (`Chunk.cut/4`, macaw_data#381), so a trim's edge costs a drain
   # a cut and a hash, never a repack of its rows; a chunk that can't be cut so (a delta, a
   # cold base, a form a cut repacks) is written from its rows.
-  defp whole(%Table{chunks: views} = table) do
-    for {chunk, first, count} <- views do
+  defp whole(table), do: table |> whole_written() |> elem(0)
+
+  # The chunks each whole, and those made whole (macaw_data#378), each id written with its
+  # version before: a view's chunk's, and, for a table of no origin, whose chunk is named
+  # by its digest, the new chunk's id as one laid new.
+  defp whole_written(%Table{chunks: views} = table) do
+    Enum.map_reduce(views, %{}, fn {chunk, first, count}, written ->
       if first == 0 and count in [nil, Chunk.size(chunk)] do
-        chunk
+        {chunk, written}
       else
-        id = if table.origin, do: Chunk.id(chunk)
-
-        case Chunk.cut(chunk, first, count, id) do
-          {:ok, chunk} ->
-            chunk
-
-          :repack ->
-            rows = Rows.table_rows(%Table{table | chunks: [{chunk, first, count}], size: count})
-            {:ok, chunk} = Chunk.of_rows(header(table), rows, id)
-            chunk
-        end
+        whole = made(table, chunk, first, count)
+        written = Map.put(written, Chunk.id(chunk), Chunk.version(chunk))
+        {whole, Map.put_new(written, Chunk.id(whole), :new)}
       end
+    end)
+  end
+
+  defp made(%Table{} = table, chunk, first, count) do
+    id = if table.origin, do: Chunk.id(chunk)
+
+    case Chunk.cut(chunk, first, count, id) do
+      {:ok, chunk} ->
+        chunk
+
+      :repack ->
+        rows = Rows.table_rows(%Table{table | chunks: [{chunk, first, count}], size: count})
+        {:ok, chunk} = Chunk.of_rows(header(table), rows, id)
+        chunk
     end
   end
 

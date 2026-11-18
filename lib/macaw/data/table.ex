@@ -520,6 +520,28 @@ defmodule Macaw.Data.Table do
   @spec apply(t(), map()) :: {t(), list(), non_neg_integer()}
   defdelegate apply(table, change), to: Reshape
 
+  @doc """
+  As `apply/2`, also answering the chunks the change wrote (spec/01 §1.1.4,
+  macaw_data#378): `{table, faults, unheld, %{changed: changed, dropped: dropped}}`.
+  `changed` is each chunk left with rows whose `{Chunk.id/1, Chunk.version/1}` the table
+  didn't hold before, in the table's order; `dropped` each id the table held that it no
+  longer does. So a holder routing changes to readers learns them from the change itself,
+  never by comparing every chunk before and after: the answer costs the chunks the change
+  wrote, not the table's.
+  """
+  @spec apply_changed(t(), map()) ::
+          {t(), list(), non_neg_integer(), %{changed: [{term(), term()}], dropped: [term()]}}
+  defdelegate apply_changed(table, change), to: Reshape
+
+  @doc false
+  # As `apply_indexed/3`, also answering the chunks the change wrote, as `apply_changed/2`
+  # does, and `before`, each id written with its version before, `:new` for one laid new:
+  # `{table, faults, unheld, index, changes}` (macaw_data#378). A holder composes several
+  # changes' answers by it.
+  @spec apply_tracked(t(), map(), map() | nil) ::
+          {t(), list(), non_neg_integer(), map() | nil, map()}
+  defdelegate apply_tracked(table, change, index), to: Reshape
+
   @doc false
   # As `apply/2`, keeping a holder's identity index of the table in step
   # (`Macaw.Data.Table.Identity`, macaw_data#324): `{table, faults, unheld, index}`. `index`

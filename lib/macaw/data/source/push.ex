@@ -18,7 +18,8 @@ defmodule Macaw.Data.Source.Push do
   relation as it stands; `refetch/1` says when the holder must fetch a snapshot.
   `take_errors/1` hands the holder the errors recorded since it last took them, and
   `pending?/1` says whether a drain has anything to apply, and `trim/2` drops the chunks
-  wholly before a sliding window's start, so a holder needs no field of the struct.
+  wholly before a sliding window's start; `changed/1` says which chunks the last drain
+  changed and dropped. So a holder needs no field of the struct.
 
   - **The handshake sends the schema first.** A delivery names its schema's version; one
     naming a version not yet cached falls back to `describe` (`drain/2`'s function, the
@@ -92,7 +93,8 @@ defmodule Macaw.Data.Source.Push do
     chunk_span: nil,
     trimmed: nil,
     drained: 0,
-    index: nil
+    index: nil,
+    changes: %{start: %{}, now: %{}}
   ]
 
   @typedoc "A buffered message: a snapshot, or an increment and its number."
@@ -116,7 +118,8 @@ defmodule Macaw.Data.Source.Push do
           chunk_span: Duration.t() | number() | nil,
           trimmed: term(),
           drained: non_neg_integer(),
-          index: {[String.t()], map()} | nil
+          index: {[String.t()], map()} | nil,
+          changes: %{start: map(), now: map()}
         }
 
   @doc """
@@ -256,7 +259,10 @@ defmodule Macaw.Data.Source.Push do
     drained =
       pending
       |> Enum.reverse()
-      |> Enum.reduce(%{push | pending: [], drained: 0, errors: []}, &take(&2, &1, describe))
+      |> Enum.reduce(
+        %{push | pending: [], drained: 0, errors: [], changes: %{start: %{}, now: %{}}},
+        &take(&2, &1, describe)
+      )
       |> gap()
 
     kept_errors(drained, drained.errors, held)
@@ -374,6 +380,80 @@ defmodule Macaw.Data.Source.Push do
   def drained(%__MODULE__{drained: drained}), do: drained
 
   @doc """
+  The holding's chunks the last `drain/2` changed and dropped (macaw_data#378, spec/01 §4),
+  with those any `trim/2` since dropped: `%{changed: [{id, version}], dropped: [id]}`.
+  `changed` is each chunk held now whose `{Chunk.id/1, Chunk.version/1}` was not held
+  when the drain began, `dropped` each id held then and not now, each once, in no set
+  order. They are what comparing the holding's chunks before and after finds, learned
+  from each change as it is applied (`Macaw.Data.Table.apply_changed/2`), the limit's
+  trim and a snapshot's handoff, so a holder publishing or routing new chunk versions
+  reads them without comparing every chunk. Nothing before any drain.
+
+      iex> alias Macaw.Data.Source.Push
+      iex> Push.changed(Push.new!(:ticks, make_ref()))
+      %{changed: [], dropped: []}
+  """
+  @spec changed(t()) :: %{changed: [{term(), term()}], dropped: [term()]}
+  def changed(%__MODULE__{changes: %{start: start, now: now}}) do
+    changed = for {id, v} <- now, v != :gone, Map.get(start, id) !== v, do: {id, v}
+    dropped = for {id, :gone} <- now, Map.get(start, id) != :new, do: id
+    %{changed: changed, dropped: dropped}
+  end
+
+  # -- what a drain changed (macaw_data#378) ----------------------------------------------
+
+  # The changes one apply wrote: each id's version before, the first time the drain
+  # writes it, and its version now, or `:gone`.
+  defp noted(push, %{changed: changed, dropped: dropped, before: before}) do
+    %{start: start, now: now} = push.changes
+    start = Enum.reduce(before, start, fn {id, v}, start -> Map.put_new(start, id, v) end)
+    now = Enum.reduce(changed, now, fn {id, v}, now -> Map.put(now, id, v) end)
+    now = Enum.reduce(dropped, now, &Map.put(&2, &1, :gone))
+    %{push | changes: %{start: start, now: now}}
+  end
+
+  # A holding laid again as a whole, `table` before and `relaid` after (a snapshot's
+  # handoff, a schema's change): every chunk of each.
+  defp relaid(push, table, table), do: push
+
+  defp relaid(push, table, relaid) do
+    old = versions(table)
+    new = versions(relaid)
+    ids = Map.new(new)
+
+    noted(push, %{
+      changed: new,
+      dropped: for({id, _v} <- old, not is_map_key(ids, id), do: id),
+      before: old ++ for({id, _v} <- new, do: {id, :new})
+    })
+  end
+
+  defp versions(nil), do: []
+
+  defp versions(table),
+    do:
+      for(
+        {chunk, _first, _count} <- Table.chunks(table),
+        do: {Chunk.id(chunk), Chunk.version(chunk)}
+      )
+
+  # The leading chunks a trim of `cut` rows drops: only those, read until the cut.
+  defp trimmed_chunks(push, _table, 0), do: push
+
+  defp trimmed_chunks(push, table, cut) do
+    {gone, _left} =
+      table
+      |> Table.chunks()
+      |> Enum.reduce_while({[], cut}, fn {chunk, _first, count}, {gone, left} ->
+        if count <= left,
+          do: {:cont, {[{Chunk.id(chunk), Chunk.version(chunk)} | gone], left - count}},
+          else: {:halt, {gone, left}}
+      end)
+
+    noted(push, %{changed: [], dropped: Enum.map(gone, &elem(&1, 0)), before: gone})
+  end
+
+  @doc """
   Whether `drain/2` has anything buffered to apply (macaw_data#123): a message received
   or a snapshot handed in since the last drain, or increments held back waiting on a gap
   (spec/01 §4.1), which apply once the numbers before them, or a snapshot, arrive.
@@ -457,6 +537,8 @@ defmodule Macaw.Data.Source.Push do
             waiting = Map.reject(push.waiting, fn {seq, _d} -> seq <= p end)
             {claim, push} = claim(push, held)
             held = put_claim(held, claim)
+
+            push = relaid(push, push.held && push.held.rows, held.rows)
 
             push = %{
               push
@@ -591,6 +673,7 @@ defmodule Macaw.Data.Source.Push do
 
   defp merge(push, held, delivery, rows, schema) do
     old = held.rows
+    push = relaid(push, push.held && push.held.rows, old)
 
     # Late changes are judged against the claim held before this increment.
     {bound, push} =
@@ -604,8 +687,8 @@ defmodule Macaw.Data.Source.Push do
     {change, before, after_} = Changes.validate(delivery, rows, schema, bound: bound)
     {fields, index} = indexed(push, held, old, schema, change)
 
-    {table, faults, unheld, index} =
-      Table.apply_indexed(
+    {table, faults, unheld, index, changes} =
+      Table.apply_tracked(
         old,
         Map.merge(change, %{
           schema: schema,
@@ -615,17 +698,18 @@ defmodule Macaw.Data.Source.Push do
         index
       )
 
+    push = noted(push, changes)
     inserted = Enum.flat_map(change.replace, & &1.rows) ++ change.insert
     version = delivery.schema || held.schema
 
-    {held, index} =
+    {held, index, push} =
       case Schema.window_field(schema) do
         nil ->
           cut = max(Table.size(table) - push.limit, 0)
           served = %{held.served | capped: held.served.capped or cut > 0}
 
           {%{held | rows: Table.trim(table, cut), schema: version, served: served},
-           dropped(index, table, fields, cut)}
+           dropped(index, table, fields, cut), trimmed_chunks(push, table, cut)}
 
         time ->
           held_to = window_to(held) || extreme(old, time, :latest)
@@ -640,7 +724,7 @@ defmodule Macaw.Data.Source.Push do
             window_from(held) || window_from(delivery) || extreme(table, time, :earliest)
 
           {%{held | rows: table, schema: version, served: %{held.served | window: [from, to]}},
-           index}
+           index, push}
       end
 
     # An increment answers as of its change, so its `stale` and its `note`, the line that
@@ -766,6 +850,7 @@ defmodule Macaw.Data.Source.Push do
       end
 
     held = %{held | rows: rows, served: %{served | window: window}}
+    push = trimmed_chunks(push, table, dropped)
     %{push | held: held, trimmed: Window.latest(push.trimmed, from), index: index}
   end
 
