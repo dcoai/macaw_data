@@ -25,6 +25,13 @@ defmodule Macaw.Data.Table.Chunk do
   alias Macaw.Data.Table.Delta
   alias Macaw.Data.Table.Digest
   alias Macaw.Data.Source.Order
+  alias Macaw.Data.Schema
+  alias Macaw.Data.Table
+  alias Macaw.Data.Table.Origin
+
+  # Past this many kept runs, averaging fewer rows than it, a fixed-width column's runs
+  # are gathered slot by slot rather than sliced and joined (`joined_runs/2`).
+  @gathered_runs 16
 
   @enforce_keys [:size, :columns, :id, :digest, :derivation]
   defstruct [
@@ -691,8 +698,17 @@ defmodule Macaw.Data.Table.Chunk do
 
   defp joined_runs(column, [{first, n}]), do: {:ok, Column.slice(column, first, n)}
 
-  defp joined_runs(column, runs),
-    do: Column.concat(for {first, n} <- runs, do: {Column.slice(column, first, n), n})
+  # Many short runs are gathered slot by slot, each buffer copied a run at a time and each
+  # bitmap's bits read once (`Column.gather/2`), rather than sliced and joined a run at a
+  # time, which builds a piece and a bitmap a run (macaw_data#376); either is the same
+  # column.
+  defp joined_runs(column, runs) do
+    count = length(runs)
+
+    if count > @gathered_runs and kept_count(runs) < @gathered_runs * count,
+      do: {:ok, Column.gather(column, slots(runs))},
+      else: Column.concat(for {first, n} <- runs, do: {Column.slice(column, first, n), n})
+  end
 
   defp slots(runs), do: Enum.flat_map(runs, fn {first, n} -> first..(first + n - 1)//1 end)
 
@@ -852,15 +868,188 @@ defmodule Macaw.Data.Table.Chunk do
   def with_delta(%__MODULE__{} = chunk, delta) do
     state = %{chunk | delta: delta, read: nil, base_digest: base_version(chunk)}
 
-    case deleted_only(state, delta) do
-      {:ok, read, refs} ->
-        read_as(state, read, refs)
-
-      :read ->
-        {rows, refs} = state |> read_base() |> Enum.unzip()
-        {:ok, read} = pack(chunk.header, rows)
-        read_as(state, read, refs)
+    with :read <- deleted_only(state, delta),
+         :read <- gathered(state, delta) do
+      {rows, refs} = state |> read_base() |> Enum.unzip()
+      {:ok, read} = pack(chunk.header, rows)
+      read_as(state, read, refs)
+    else
+      {:ok, read, refs} -> read_as(state, read, refs)
     end
+  end
+
+  # A delta read without decoding the base (macaw_data#376): each predicate's rows found by
+  # bisection over the base's window column, in its order (its identities, where it
+  # names some, read from those rows' identity columns alone); the deleted and matched
+  # rows taken out by gathering the kept runs where they lie (`kept_columns/3`); the side
+  # rows, packed and sorted stably by the window field, spliced in after every kept row
+  # not later than each (`spliced/5`), as `Delta.read/2` merges them, base rows first among
+  # equal values. `{:ok, columns, refs}` exactly where that is what packing the rows as
+  # read gives; `:read` for a base whose window column has no position to search or a row
+  # with none, a side row with none, a column the gather or the splice can't keep exact,
+  # and no base row left.
+  defp gathered(state, %Delta{window: window} = delta) when window != nil do
+    base = base(state)
+    n = state.base_rows
+
+    with true <- List.keymember?(state.header, window, 0),
+         column = Map.fetch!(base, window),
+         probe when probe != nil <- position_probe(column),
+         true <- Bitmap.all?(Column.validity(column), n),
+         {:ok, matched} <- matched(state, base, probe, n, delta),
+         gone = (MapSet.to_list(delta.deleted) ++ matched) |> Enum.sort() |> Enum.dedup(),
+         {[_ | _] = runs, kept} <- kept_runs(gone, n),
+         {:ok, columns} <- kept_columns(state.header, base, runs) do
+      bases = for i <- slots(runs), do: {:base, i}
+      sided(state, delta, columns, bases, kept)
+    else
+      _read -> :read
+    end
+  end
+
+  defp gathered(_state, _delta), do: :read
+
+  defp sided(_state, %Delta{side: []}, columns, bases, _kept), do: {:ok, columns, bases}
+
+  defp sided(state, %Delta{side: side, window: window}, columns, bases, kept) do
+    keyed =
+      for {row, j} <- Enum.with_index(side), do: {Origin.position(Table.get(row, window)), j, row}
+
+    with true <- Enum.all?(keyed, fn {p, _j, _row} -> is_number(p) end),
+         sorted = Enum.sort_by(keyed, &elem(&1, 0)),
+         {:ok, packed} <- pack(state.header, Enum.map(sorted, &elem(&1, 2))),
+         probe when probe != nil <- position_probe(Map.fetch!(columns, window)),
+         placements = for({p, _j, row} <- sorted, do: {first_after(probe, p, 0, kept), row}),
+         {:ok, spliced} <- spliced(state.header, columns, packed, placements, kept) do
+      places = Enum.zip_with(placements, sorted, fn {at, _row}, {_p, j, _r} -> {at, j} end)
+      {:ok, spliced, merged_refs(bases, places, 0)}
+    else
+      _read -> :read
+    end
+  end
+
+  # The base refs with each side row's `{:side, j}` placed before the kept row at its
+  # place `at` (a place counted among the kept rows), in order.
+  defp merged_refs(bases, [], _i), do: bases
+  defp merged_refs([], places, _i), do: for({_at, j} <- places, do: {:side, j})
+
+  defp merged_refs([b | bases] = all, [{at, j} | places] = ps, i) do
+    if at <= i,
+      do: [{:side, j} | merged_refs(all, places, i)],
+      else: [b | merged_refs(bases, ps, i + 1)]
+  end
+
+  # The base rows the delta's predicates match (spec/01 §4.2's scope), their indexes in
+  # any order: a predicate's range is a run of the base, in the window field's order,
+  # found by bisection; one naming identities keeps those of the run whose identity it
+  # names.
+  defp matched(state, base, probe, n, %Delta{predicates: predicates}) do
+    Enum.reduce_while(predicates, {:ok, []}, fn predicate, {:ok, acc} ->
+      case range(predicate, probe, n) do
+        {lo, hi} -> {:cont, {:ok, named(state, base, predicate, lo, hi) ++ acc}}
+        :read -> {:halt, :read}
+      end
+    end)
+  end
+
+  defp range(%{from: nil, to: nil}, _probe, n), do: {0, n}
+
+  defp range(%{from: from, to: to}, probe, n) do
+    with {:ok, lo} <- bound(from, probe, n, 0),
+         {:ok, hi} <- bound(to, probe, n, n) do
+      {lo, max(lo, hi)}
+    else
+      _read -> :read
+    end
+  end
+
+  defp bound(nil, _probe, _n, open), do: {:ok, open}
+
+  defp bound(value, probe, n, _open) do
+    case Origin.position(value) do
+      p when is_number(p) -> {:ok, first_at_least(probe, p, 0, n)}
+      _none -> :read
+    end
+  end
+
+  defp named(_state, _base, %{identities: nil}, lo, hi), do: Enum.to_list(lo..(hi - 1)//1)
+
+  defp named(state, base, %{identities: ids, schema: schema}, lo, hi) do
+    names = for {name, _type} <- state.header, do: name
+    identity = Schema.identity(schema)
+    count = hi - lo
+
+    # A row's identity under the schema (`Schema.identity/2`): one field's bare value, read
+    # from its column alone, or the map of several, read from theirs.
+    identities =
+      case {identity, Enum.filter(identity, &(&1 in names))} do
+        {[field], [field]} ->
+          Column.values(Column.slice(Map.fetch!(base, field), lo, count), count)
+
+        {_identity, []} ->
+          List.duplicate(Schema.identity(schema, %{}), count)
+
+        {_identity, fields} ->
+          fields
+          |> Enum.map(&Column.values(Column.slice(Map.fetch!(base, &1), lo, count), count))
+          |> Enum.zip_with(&Schema.identity(schema, Map.new(Enum.zip(fields, &1))))
+      end
+
+    for {id, i} <- Enum.with_index(identities, lo), MapSet.member?(ids, id), do: i
+  end
+
+  # The position of row `i` of a window column, read from its buffer as it lies: a
+  # time's instant (`Origin.position/1`'s microseconds), a number itself; `nil` for a form
+  # with no position to read so.
+  defp position_probe({form, us, _validity, _precision}) when form in [:utc, :naive],
+    do: int64_probe(us)
+
+  defp position_probe({:zoned, us, _validity, _precision, _zones, _codes}), do: int64_probe(us)
+  defp position_probe({:int64, data, _validity}), do: int64_probe(data)
+
+  defp position_probe({:float64, data, _validity}) do
+    fn i ->
+      <<v::float-little-64>> = binary_part(data, i * 8, 8)
+      v
+    end
+  end
+
+  defp position_probe({:date, days, _validity}) do
+    fn i ->
+      <<d::signed-little-32>> = binary_part(days, i * 4, 4)
+      d * 86_400_000_000
+    end
+  end
+
+  defp position_probe(_column), do: nil
+
+  defp int64_probe(data) do
+    fn i ->
+      <<v::signed-little-64>> = binary_part(data, i * 8, 8)
+      v
+    end
+  end
+
+  # The first index in [lo, hi) whose position is at least `p`, `hi` when none is.
+  defp first_at_least(_probe, _p, lo, lo), do: lo
+
+  defp first_at_least(probe, p, lo, hi) do
+    mid = div(lo + hi, 2)
+
+    if probe.(mid) >= p,
+      do: first_at_least(probe, p, lo, mid),
+      else: first_at_least(probe, p, mid + 1, hi)
+  end
+
+  # The first index in [lo, hi) whose position is after `p`, `hi` when none is.
+  defp first_after(_probe, _p, lo, lo), do: lo
+
+  defp first_after(probe, p, lo, hi) do
+    mid = div(lo + hi, 2)
+
+    if probe.(mid) > p,
+      do: first_after(probe, p, lo, mid),
+      else: first_after(probe, p, mid + 1, hi)
   end
 
   defp read_as(state, read, refs) do
