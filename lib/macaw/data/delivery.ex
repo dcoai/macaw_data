@@ -291,11 +291,14 @@ defmodule Macaw.Data.Delivery do
   The rows packed into a `Macaw.Data.Table` (spec/01 §1.1), for a reader that wants
   columns: `{:ok, table}` or `{:error, faults}`. A table passes as it is. The delivery's
   `types:` and `names:` apply, and `opts` may give others (`types:` merged over them); an
-  option it does not take is `{[key], :unknown_key}`.
+  option it does not take is `{[key], :unknown_key}`. **No row is dropped** (macaw_data#357):
+  tuple rows or a tensor without names are `{[], :unnamed}` at the rows' path, never an
+  empty table, and rows that do not fit their names `{[:names], reason}`, as
+  `named_rows/1` answers them. The packing's faults are at the rows' own paths.
   Packing normalizes (an integer beside floats reads back a float, a naive time a UTC
   `DateTime`); the delivery's rows are never changed by it.
   """
-  @spec table(t(), keyword()) :: {:ok, Table.t()} | {:error, term()}
+  @spec table(t(), keyword()) :: {:ok, Table.t()} | {:error, [fault(), ...]}
   def table(delivery, opts \\ [])
   def table(%__MODULE__{rows: %Table{} = table}, _opts), do: {:ok, table}
 
@@ -324,8 +327,15 @@ defmodule Macaw.Data.Delivery do
   def empty?(%__MODULE__{rows: rows}) when is_list(rows), do: rows == []
   def empty?(%__MODULE__{} = delivery), do: rows(delivery) == {:ok, []}
 
+  # Rows that do not fit their names are the names' fault, as `named_rows/1` answers it.
   defp named(source, nil), do: {:ok, source}
-  defp named(source, names), do: Table.named(source, names)
+
+  defp named(source, names) do
+    case Table.named(source, names) do
+      {:ok, _named} = ok -> ok
+      {:error, why} -> {:error, [{[:names], why}]}
+    end
+  end
 
   @doc """
   A delivery's fault in words: where it is, its path read as `served.position` or
@@ -354,6 +364,9 @@ defmodule Macaw.Data.Delivery do
   defp why([:served, _fact], :unknown_key), do: "not a served fact (spec/01 §3)"
   defp why(_path, :unknown_key), do: "not a delivery's option"
   defp why([:names], :required), do: "tuple rows have no names: give Delivery.new/2 names: [...]"
+
+  defp why(_path, :unnamed),
+    do: "tuple rows or a tensor have no names: give Delivery.new/2 names: [...]"
 
   defp why([:names], {:width, n, width}),
     do: "the tuple rows do not fit their names: #{n} names, a row of #{width}"

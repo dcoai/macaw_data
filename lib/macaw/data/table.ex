@@ -204,10 +204,13 @@ defmodule Macaw.Data.Table do
   missing there. Each column's type is `types:`'s (a map from name to type) when given,
   else the one `column_types/1` infers, else `:term`. A time column's values become
   `DateTime`s here, at the edge: a `Date` at midnight UTC, a `NaiveDateTime` as UTC, an
-  ISO 8601 string parsed. A source whose rows are tuples has
-  no names; `named/2` gives it some first. `{:ok, table}`, `source/1`'s faults for a source
-  of no shape it reads, `{[:types], {:type, :map}}` for `types:` that is no map, an option
-  it does not take `{[key], :unknown_key}`, or `new/1`'s faults.
+  ISO 8601 string parsed. **A table holds every row it is given, or there is a fault**
+  (macaw_data#357): rows with no names to pack columns by, tuple rows or a tensor's, are
+  `{[], :unnamed}`, never a table without them (`named/2` names them first, and a
+  delivery is packed by its own `names:`, as `Macaw.Data.Delivery.table/2` packs it); row
+  maps with no key are as many rows of no column. `{:ok, table}`, `source/1`'s faults for
+  a source of no shape it reads, `{[:types], {:type, :map}}` for `types:` that is no map,
+  an option it does not take `{[key], :unknown_key}`, or `new/1`'s faults.
   """
   @spec from(source() | t(), keyword()) :: {:ok, t()} | {:error, [{list(), term()}, ...]}
   def from(source, opts \\ []), do: Build.from(source, opts)

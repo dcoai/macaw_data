@@ -205,23 +205,51 @@ defmodule Macaw.Data.Table.Build do
   def from(source, opts \\ [])
   def from(%Table{} = table, _opts), do: {:ok, table}
 
+  # A delivery's rows are packed by its names and types, as `Delivery.table/2` packs them;
+  # a map pattern and a remote call, so this module needs no delivery at compile time.
+  def from(%{__struct__: Macaw.Data.Delivery} = delivery, opts) do
+    with {:ok, opts} <- Macaw.Data.Options.known(opts, types: %{}),
+         do: Macaw.Data.Delivery.table(delivery, opts)
+  end
+
   def from(source, opts) do
     with {:ok, opts} <- Macaw.Data.Options.known(opts, types: %{}),
          :ok <- Table.types_map(opts[:types]),
          {:ok, rows} <- Rows.rows(source),
+         :ok <- named(rows),
          do: from_rows(rows, opts)
   end
+
+  # Columns are named by row maps' keys, so rows with no names (tuple rows, a tensor's
+  # tuples or values) are a fault at the rows' path, never a table without their rows
+  # (macaw_data#357). `source/1` answers rows all maps or all tuples, so the first tells.
+  defp named([]), do: :ok
+  defp named([row | _rows]) when is_map(row), do: :ok
+  defp named(_rows), do: {:error, [{[], :unnamed}]}
 
   defp from_rows(rows, opts) do
     given = Keyword.get(opts, :types, %{})
 
-    rows
-    |> Edge.column_names()
-    |> Enum.map(fn name ->
-      values = Enum.map(rows, &Map.get(&1, name))
-      type = Map.get(given, name) || Edge.infer_column(values) || :term
-      {name, type, if(type == :time, do: Enum.map(values, &Edge.to_datetime/1), else: values)}
-    end)
-    |> new([])
+    case Edge.column_names(rows) do
+      [] ->
+        {:ok, no_columns(length(rows))}
+
+      names ->
+        names
+        |> Enum.map(fn name ->
+          values = Enum.map(rows, &Map.get(&1, name))
+          type = Map.get(given, name) || Edge.infer_column(values) || :term
+          {name, type, if(type == :time, do: Enum.map(values, &Edge.to_datetime/1), else: values)}
+        end)
+        |> new([])
+    end
+  end
+
+  # Rows of no column, each a map with no key: a table of as many rows and no column, in
+  # canonical chunks of no column (`Table.rows/1` reads each back as `%{}`), never an
+  # empty table (macaw_data#357).
+  defp no_columns(size) do
+    chunks = for count <- counts_of(size), do: {Chunk.build([], %{}, count), 0, count}
+    %Table{names: [], types: %{}, chunks: chunks, size: size}
   end
 end

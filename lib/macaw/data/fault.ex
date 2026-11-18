@@ -78,6 +78,10 @@ defmodule Macaw.Data.Fault do
   def words(:required), do: "is required"
   def words(:unknown_key), do: "is not a key it takes"
   def words(:duplicate), do: "is given twice"
+
+  def words(:unnamed),
+    do: "has no names to pack columns by: tuple rows or a tensor need names (Table.named/2)"
+
   def words({:duplicate, spelling}), do: "names #{inspect(spelling)} again: a field is named once"
 
   def words(:not_data),

@@ -147,6 +147,10 @@ The `table` package and Nx are optional dependencies: without them lists and col
 from/2 names the columns by every key of every row, rows of differing shapes included, without merging a row map
 ```
 
+```test:table-edge-rows-kept
+for generated row shapes, from/2 and Delivery.table/2 answer a table of as many rows as rows/1 reads, or faults, never fewer: tuple rows and a tensor without names are {[], :unnamed}, and row maps with no key are as many rows of no column
+```
+
 ```test:table-edge
 from/2 reads rows, columns and a Table.Reader source, infers or takes the types, turns ISO strings, dates and naive times into DateTimes in a time column, makes a mixed column a term column, passes a table through, and refuses a value its given type does not hold
 ```
@@ -1011,6 +1015,10 @@ rows/1 of a delivery new/2 built is {:ok, rows}; rows a hand-built delivery hold
 
 ```test:delivery-tuple-rows
 tuple rows and a tensor read back as given; named_rows/1 and table/2 name them by names (or table/2's names:); without names named_rows/1 answers {[:names], :required}, and with too few it answers the fit; named_rows!/1 raises either
+```
+
+```test:delivery-table-unnamed
+table/2 of tuple rows or a tensor without names is the fault {[], :unnamed} at the rows' path, never an empty table, and table!/2 raises it in words; rows that do not fit the names are {[:names], reason}, as named_rows/1 answers
 ```
 
 ```test:delivery-absence
