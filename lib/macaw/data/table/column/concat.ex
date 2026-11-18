@@ -80,8 +80,16 @@ defmodule Macaw.Data.Table.Column.Concat do
         <<from::signed-little-32, rest::binary>> = offsets
         <<to::signed-little-32>> = binary_part(offsets, n * 4, 4)
 
+        # A piece whose offsets start where it lands, as an open chunk's held rows do, keeps
+        # them as they lie: only the pieces after it are moved (macaw_data#377).
         moved =
-          for <<o::signed-little-32 <- rest>>, into: <<>>, do: <<o - from + at::signed-little-32>>
+          if from == at,
+            do: binary_part(rest, 0, n * 4),
+            else:
+              for(<<o::signed-little-32 <- rest>>,
+                into: <<>>,
+                do: <<o - from + at::signed-little-32>>
+              )
 
         {[moved | all], [binary_part(data, from, to - from) | parts], at + to - from}
       end)

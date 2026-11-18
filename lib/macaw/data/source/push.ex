@@ -94,7 +94,8 @@ defmodule Macaw.Data.Source.Push do
     trimmed: nil,
     drained: 0,
     index: nil,
-    changes: %{start: %{}, now: %{}}
+    changes: %{start: %{}, now: %{}},
+    hashing: %{}
   ]
 
   @typedoc "A buffered message: a snapshot, or an increment and its number."
@@ -119,7 +120,8 @@ defmodule Macaw.Data.Source.Push do
           trimmed: term(),
           drained: non_neg_integer(),
           index: {[String.t()], map()} | nil,
-          changes: %{start: map(), now: map()}
+          changes: %{start: map(), now: map()},
+          hashing: map()
         }
 
   @doc """
@@ -547,7 +549,8 @@ defmodule Macaw.Data.Source.Push do
                 waiting: waiting,
                 refetch: nil,
                 trimmed: nil,
-                index: nil
+                index: nil,
+                hashing: %{}
             }
 
             advance(applied(push), describe)
@@ -693,12 +696,13 @@ defmodule Macaw.Data.Source.Push do
         Map.merge(change, %{
           schema: schema,
           settled: claimed(push.held),
-          thinned: thinned?(push.held)
+          thinned: thinned?(push.held),
+          hashing: push.hashing
         }),
         index
       )
 
-    push = noted(push, changes)
+    push = %{noted(push, changes) | hashing: changes.hashing}
     inserted = Enum.flat_map(change.replace, & &1.rows) ++ change.insert
     version = delivery.schema || held.schema
 

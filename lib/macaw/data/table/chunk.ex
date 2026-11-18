@@ -288,8 +288,10 @@ defmodule Macaw.Data.Table.Chunk do
   @spec build([{term(), atom()}], %{term() => Column.t()}, pos_integer(), term()) :: t()
   def build(header, columns, size, id \\ nil) do
     segments = for {name, _type} <- header, do: [fn -> {columns[name], size} end]
-    digest = Digest.digest(header, size, segments)
+    built(header, columns, size, id, Digest.digest(header, size, segments))
+  end
 
+  defp built(header, columns, size, id, digest) do
     %__MODULE__{
       size: size,
       columns: columns,
@@ -346,6 +348,42 @@ defmodule Macaw.Data.Table.Chunk do
   end
 
   def written_from(%__MODULE__{}, _at, _rows, _packed), do: :repack
+
+  @doc false
+  # `rows` appended after the chunk's held rows, as `written_from/4` at its size writes
+  # them (macaw_data#377), and the digest's stream contexts carried on over them: with
+  # `contexts`, those the chunk's own digest was finished from (`Digest.hashing/3`), only
+  # the appended rows are hashed; with `nil`, every row is, once. `{:ok, chunk, contexts}`,
+  # the chunk the one `written_from/4` builds; `:repack` where it repacks.
+  @spec appended(t(), [map()], %{term() => Column.t()} | nil, Digest.contexts() | nil) ::
+          {:ok, t(), Digest.contexts()} | :repack
+  def appended(
+        %__MODULE__{delta: nil, fetch: nil, derivation: nil, digest: d, size: size} = chunk,
+        rows,
+        packed,
+        contexts
+      )
+      when is_binary(d) do
+    m = length(rows)
+
+    with {:ok, added} <- if(packed, do: {:ok, packed}, else: pack(chunk.header, rows)),
+         {:ok, columns} <- joined(chunk, size, added, m) do
+      {digest, contexts} =
+        case contexts do
+          nil ->
+            Digest.hashing(chunk.header, size + m, segments(chunk.header, columns, size + m))
+
+          contexts ->
+            Digest.extended(chunk.header, size + m, contexts, segments(chunk.header, added, m))
+        end
+
+      {:ok, built(chunk.header, columns, size + m, chunk.id, digest), contexts}
+    else
+      _repack -> :repack
+    end
+  end
+
+  def appended(%__MODULE__{}, _rows, _packed, _contexts), do: :repack
 
   @doc false
   # The chunk without its rows at `gone` (macaw_data#342), every withdrawal of a drain

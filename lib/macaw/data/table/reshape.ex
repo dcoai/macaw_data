@@ -121,7 +121,7 @@ defmodule Macaw.Data.Table.Reshape do
 
   def apply_changed(%Table{} = table, change) when is_map(change) do
     {table, faults, unheld, nil, changes} = applied(table, Map.delete(change, :index), nil)
-    {table, faults, unheld, Map.delete(changes, :before)}
+    {table, faults, unheld, Map.take(changes, [:changed, :dropped])}
   end
 
   def apply_tracked(%Table{} = table, change, index) when is_map(change),

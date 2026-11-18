@@ -32,24 +32,49 @@ defmodule Macaw.Data.Table.Digest do
 
   @doc false
   @spec digest([{term(), atom()}], non_neg_integer(), [segments()]) :: String.t()
-  def digest(header, size, columns) do
-    columns =
-      Enum.map(columns, fn segments ->
-        segments
-        |> Enum.reduce({init(), init(), init()}, fn segment, {t, w, b} ->
+  def digest(header, size, columns), do: header |> hashing(size, columns) |> elem(0)
+
+  @typedoc """
+  Each column's three stream contexts, in the header's order, as the digest leaves them
+  before it finishes: a value, so extending one leaves it as it was.
+  """
+  @type contexts :: [{term(), term(), term()}]
+
+  @doc false
+  # The digest and each column's stream contexts (macaw_data#377): `extended/4` carries
+  # them on over rows appended after these, so an open chunk's next digest hashes only
+  # those rows. The digest is `digest/3`'s, the streams being hashed a segment at a time.
+  @spec hashing([{term(), atom()}], non_neg_integer(), [segments()]) :: {String.t(), contexts()}
+  def hashing(header, size, columns),
+    do: extended(header, size, Enum.map(columns, fn _ -> {init(), init(), init()} end), columns)
+
+  @doc false
+  # The digest of `size` rows whose first ones `contexts` hashed, the rest given as each
+  # column's segments after them, and the contexts carried on over those rows.
+  @spec extended([{term(), atom()}], non_neg_integer(), contexts(), [segments()]) ::
+          {String.t(), contexts()}
+  def extended(header, size, contexts, columns) do
+    contexts =
+      Enum.zip_with(contexts, columns, fn context, segments ->
+        Enum.reduce(segments, context, fn segment, {t, w, b} ->
           {storage, count} = segment.()
           {tags, words, bytes} = Canonical.streams(storage, count)
 
           {:crypto.hash_update(t, tags), :crypto.hash_update(w, words),
            :crypto.hash_update(b, bytes)}
         end)
-        |> Tuple.to_list()
-        |> Enum.map(&:crypto.hash_final/1)
       end)
 
-    :sha256
-    |> :crypto.hash([@encoding, encode({"macaw.table", header}), <<size::64>> | columns])
-    |> Base.encode16(case: :lower)
+    finals =
+      for {t, w, b} <- contexts,
+          do: [:crypto.hash_final(t), :crypto.hash_final(w), :crypto.hash_final(b)]
+
+    digest =
+      :sha256
+      |> :crypto.hash([@encoding, encode({"macaw.table", header}), <<size::64>> | finals])
+      |> Base.encode16(case: :lower)
+
+    {digest, contexts}
   end
 
   defp init, do: :crypto.hash_init(:sha256)

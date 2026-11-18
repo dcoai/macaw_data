@@ -33,7 +33,8 @@ defmodule Macaw.Data.Table.Apply do
       identity: if(schema, do: Schema.identity(schema), else: []),
       settled: change.settled,
       thinned?: change.thinned,
-      indexed?: Map.get(change, :index) != nil
+      indexed?: Map.get(change, :index) != nil,
+      hashing: Map.get(change, :hashing, %{})
     }
 
     {retract, keys} = Enum.map_reduce(change.retract, %{}, &edge(&1, &2, ctx))
@@ -56,6 +57,8 @@ defmodule Macaw.Data.Table.Apply do
           unheld: 0,
           touched: MapSet.new(),
           written: Map.get(table, :written, %{}),
+          hashing: %{},
+          hashed: Map.get(change, :hashing, %{}),
           index: Map.get(change, :index),
           gone: %{},
           deltas: %{},
@@ -77,7 +80,16 @@ defmodule Macaw.Data.Table.Apply do
 
       {:error, faults} ->
         written = Map.get(table, :written, %{})
-        {chunks, changes} = finished(%{chunks: chunks, touched: MapSet.new(), written: written})
+
+        {chunks, changes} =
+          finished(%{
+            chunks: chunks,
+            touched: MapSet.new(),
+            written: written,
+            hashing: %{},
+            hashed: Map.get(change, :hashing, %{})
+          })
+
         {chunks, next, [{:table, faults}], 0, Map.get(change, :index), changes}
     end
   end
@@ -93,7 +105,7 @@ defmodule Macaw.Data.Table.Apply do
   # a chunk the change didn't write is passed over after one lookup, and a change that
   # wrote nothing passes over none.
   defp finished(%{written: written} = state) when map_size(written) == 0,
-    do: {state.chunks, %{changed: [], dropped: [], before: []}}
+    do: {state.chunks, %{changed: [], dropped: [], before: [], hashing: state.hashed}}
 
   defp finished(%{written: written} = state) do
     {chunks, {changed, seen}} =
@@ -111,8 +123,43 @@ defmodule Macaw.Data.Table.Apply do
       end)
 
     dropped = for {id, before} <- written, before != :new, not is_map_key(seen, id), do: id
-    {chunks, %{changed: Enum.reverse(changed), dropped: dropped, before: Map.to_list(written)}}
+
+    {chunks,
+     %{
+       changed: Enum.reverse(changed),
+       dropped: dropped,
+       before: Map.to_list(written),
+       hashing: hashing(state)
+     }}
   end
+
+  # The digest contexts a holder keeps for the next change (macaw_data#377): those this
+  # change carried on, and those it was given for chunks it didn't write, the rest no
+  # longer the chunks'. A chunk's entry is used only while its digest is the chunk's, so
+  # one kept past its chunk's next write is never wrong, only idle; past
+  # `@hashing_held` entries only this change's are kept.
+  @hashing_held 8
+
+  defp hashing(%{hashing: new, hashed: given, written: written}) do
+    kept = Map.merge(Map.drop(given, Map.keys(written)), new)
+    if map_size(kept) > @hashing_held, do: new, else: kept
+  end
+
+  # The stream contexts given for `chunk`'s digest, or `nil`.
+  defp contexts(chunk, ctx),
+    do: contexts_of(Map.get(ctx.hashing, Chunk.id(chunk)), Chunk.digest(chunk))
+
+  defp contexts_of({digest, contexts}, digest), do: contexts
+  defp contexts_of(_entry, _digest), do: nil
+
+  # A chunk written with its digest's contexts carried on, kept for the next change.
+  defp hashed(state, _chunk, nil), do: state
+
+  defp hashed(state, chunk, contexts),
+    do: %{
+      state
+      | hashing: Map.put(state.hashing, Chunk.id(chunk), {Chunk.digest(chunk), contexts})
+    }
 
   defp seen_written(chunk, id, before, changed, seen) do
     case Chunk.size(chunk) do
@@ -722,10 +769,13 @@ defmodule Macaw.Data.Table.Apply do
         else
           {keyed, group} = sorted(keyed)
 
-          %{
-            wrote(state, chunk)
-            | chunks: List.replace_at(state.chunks, k, written(chunk, keyed, group, rows, ctx))
-          }
+          {chunk_now, contexts} = written(chunk, keyed, group, rows, ctx)
+
+          hashed(
+            %{wrote(state, chunk) | chunks: List.replace_at(state.chunks, k, chunk_now)},
+            chunk_now,
+            contexts
+          )
         end
     end
   end
@@ -761,8 +811,9 @@ defmodule Macaw.Data.Table.Apply do
               {put_delta(state, k, chunk, %{delta | side: delta.side ++ group}), written, new}
             else
               {keyed, group} = sorted(keyed)
-              state = wrote(state, chunk)
-              {state, Map.put(written, k, written(chunk, keyed, group, rows, ctx)), new}
+              {chunk_now, contexts} = written(chunk, keyed, group, rows, ctx)
+              state = state |> wrote(chunk) |> hashed(chunk_now, contexts)
+              {state, Map.put(written, k, chunk_now), new}
             end
         end
       end)
@@ -842,13 +893,13 @@ defmodule Macaw.Data.Table.Apply do
   defp written(chunk, [{first, _row} | _] = keyed, group, rows, ctx) do
     with false <- Chunk.delta?(chunk) or Chunk.size(chunk) == 0,
          at when is_integer(at) <- split(chunk, first, ctx),
-         {:ok, chunk} <- moved(chunk, at, keyed, group, rows, ctx) do
-      chunk
+         {:ok, chunk, contexts} <- moved(chunk, at, keyed, group, rows, ctx) do
+      {chunk, contexts}
     else
       _rewrite ->
         rows = for({row, _} <- Chunk.read(chunk), do: row) ++ group
         {:ok, chunk} = Chunk.of_rows(ctx.header, ordered(rows, ctx), Chunk.id(chunk))
-        chunk
+        {chunk, nil}
     end
   end
 
@@ -1041,11 +1092,15 @@ defmodule Macaw.Data.Table.Apply do
   defp moved(chunk, at, keyed, group, rows, ctx) do
     case Chunk.size(chunk) - at do
       0 ->
-        Chunk.written_from(chunk, at, group, packed(group, rows, ctx))
+        Chunk.appended(chunk, group, packed(group, rows, ctx), contexts(chunk, ctx))
 
       n ->
         tail = for row <- Chunk.rows(chunk, at, n), do: {key(row, ctx), row}
-        Chunk.written_from(chunk, at, merged(tail, keyed, []), nil)
+
+        case Chunk.written_from(chunk, at, merged(tail, keyed, []), nil) do
+          {:ok, chunk} -> {:ok, chunk, nil}
+          :repack -> :repack
+        end
     end
   end
 
@@ -1201,7 +1256,7 @@ defmodule Macaw.Data.Table.Apply do
         # digest: the last one filled to a whole chunk, the rest laid after it.
         {nil, [chunk]} ->
           {into, after_} = Enum.split(rows, max(Table.chunk_rows() - Chunk.size(chunk), 0))
-          filled = fill(chunk, into, inserted, ctx)
+          {filled, _contexts} = fill(chunk, into, inserted, ctx)
           {[%{filled | id: Chunk.digest(filled)} | lay(after_, [], ctx)], state.next, state}
 
         {origin, last} ->
@@ -1213,7 +1268,9 @@ defmodule Macaw.Data.Table.Apply do
 
           room = if last == [], do: 0, else: max(start + Table.chunk_rows() - state.next, 0)
           {into, after_} = Enum.split(rows, room)
-          head = for chunk <- last, do: fill(chunk, into, inserted, ctx)
+          filled = for chunk <- last, do: fill(chunk, into, inserted, ctx)
+          head = Enum.map(filled, &elem(&1, 0))
+          state = Enum.reduce(filled, state, fn {chunk, c}, state -> hashed(state, chunk, c) end)
           new = lay(after_, [origin: Map.put(origin, :offset, state.next + length(into))], ctx)
           state = state |> appended(head, into, ctx) |> appended(new, after_, ctx)
           {head ++ new, state.next + length(rows), state}
@@ -1242,14 +1299,14 @@ defmodule Macaw.Data.Table.Apply do
   defp fill(chunk, rows, inserted, ctx) do
     chunk = Chunk.compact(chunk)
 
-    case Chunk.written_from(chunk, Chunk.size(chunk), rows, packed(rows, inserted, ctx)) do
-      {:ok, chunk} ->
-        chunk
+    case Chunk.appended(chunk, rows, packed(rows, inserted, ctx), contexts(chunk, ctx)) do
+      {:ok, chunk, contexts} ->
+        {chunk, contexts}
 
       :repack ->
         held = for {row, _} <- Chunk.read(chunk), do: row
         {:ok, chunk} = Chunk.of_rows(ctx.header, held ++ rows, Chunk.id(chunk))
-        chunk
+        {chunk, nil}
     end
   end
 

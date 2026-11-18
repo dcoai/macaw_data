@@ -537,7 +537,9 @@ defmodule Macaw.Data.Table do
   # As `apply_indexed/3`, also answering the chunks the change wrote, as `apply_changed/2`
   # does, and `before`, each id written with its version before, `:new` for one laid new:
   # `{table, faults, unheld, index, changes}` (macaw_data#378). A holder composes several
-  # changes' answers by it.
+  # changes' answers by it. `changes.hashing` is the digest contexts of the chunks it
+  # appended to, which the holder hands back as `change.hashing` (macaw_data#377), so the
+  # next append to an open chunk hashes only its own rows.
   @spec apply_tracked(t(), map(), map() | nil) ::
           {t(), list(), non_neg_integer(), map() | nil, map()}
   defdelegate apply_tracked(table, change, index), to: Reshape
