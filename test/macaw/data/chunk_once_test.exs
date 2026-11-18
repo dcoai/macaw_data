@@ -11,7 +11,7 @@ defmodule Macaw.Data.ChunkOnceTest do
 
   alias Macaw.Data.{Schema, Table}
   alias Macaw.Data.Table.Chunk
-  alias Macaw.Data.Test.ApplyReference
+  alias Macaw.Data.Test.{ApplyReference, AsRead}
 
   @t0 ~U[2026-01-01 00:00:00Z]
 
@@ -174,7 +174,8 @@ defmodule Macaw.Data.ChunkOnceTest do
       {chunks, _next, faults, unheld} = ApplyReference.run(state, change)
       {applied, faults_now, unheld_now} = Table.apply(held, change)
 
-      assert whole(applied) == Enum.reject(chunks, &(Chunk.size(&1) == 0))
+      chunks = Enum.reject(chunks, &(Chunk.size(&1) == 0))
+      assert AsRead.chunks(whole(applied), chunks) == chunks
       assert faults_now == faults
       assert unheld_now == unheld
     end

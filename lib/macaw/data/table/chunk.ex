@@ -18,9 +18,9 @@ defmodule Macaw.Data.Table.Chunk do
   (`Macaw.Data.Table.chunks/1`); a chunk itself is always whole.
   """
 
-  alias Macaw.Data.Table.Bitmap
   alias Macaw.Data.Table.Column
   alias Macaw.Data.Table.Column.Append
+  alias Macaw.Data.Table.Column.Splice
   alias Macaw.Data.Table.Delta
   alias Macaw.Data.Table.Digest
   alias Macaw.Data.Source.Order
@@ -376,6 +376,150 @@ defmodule Macaw.Data.Table.Chunk do
 
   def without_rows(%__MODULE__{}, _gone), do: :repack
 
+  @doc false
+  # The chunk with late `rows` placed as side rows of its delta (macaw_data#356): its base
+  # neither read, sorted nor packed again. `placements` are `{at, row}`, `at` the row's
+  # place in the chunk as read now (every row before it in the window field's order, the
+  # row there after it), ascending, the rows in the order they read once placed; a delta
+  # it holds already is side rows alone. The rows are packed by themselves and spliced
+  # into each column as read where they go (`Column.Splice`), so the chunk as read is the
+  # one packing every row in order gives, hashed once, and its delta reads as it does
+  # (`Delta.read/2`, the window field `window`). `{:ok, chunk}` only where every splice is
+  # exactly that packing: int64, float64, date, text and binary of one form; UTC and naive
+  # where every present value shares a precision; a dictionary with no booleans beside it,
+  # and a color's terms, their codes renumbered in first-appearance order. `:repack` for
+  # any other column, and for a chunk not packed from its own rows here (`written_from/4`).
+  @spec placed(t(), term(), [{non_neg_integer(), map()}, ...]) :: {:ok, t()} | :repack
+  def placed(
+        %__MODULE__{fetch: nil, derivation: nil, digest: d, size: size} = chunk,
+        window,
+        [_ | _] = placements
+      )
+      when is_binary(d) do
+    with {:ok, sides, side} <- sides(chunk),
+         rows = Enum.map(placements, &elem(&1, 1)),
+         {:ok, packed} <- pack(chunk.header, rows),
+         {:ok, columns} <- spliced(chunk.header, as_read(chunk), packed, placements, size) do
+      m = length(rows)
+      delta = %Delta{window: window, side: side ++ rows}
+      refs = moved_sides(sides, placements, length(side))
+      state = %{chunk | delta: delta, base_digest: base_version(chunk)}
+      digest = Digest.digest(chunk.header, size + m, segments(chunk.header, columns, size + m))
+
+      {:ok,
+       %{state | size: size + m, digest: digest, read: %{columns: columns, refs: {:sides, refs}}}}
+    else
+      _repack -> :repack
+    end
+  end
+
+  def placed(%__MODULE__{}, _window, _placements), do: :repack
+
+  defp segments(header, columns, size),
+    do: for({name, _type} <- header, do: [fn -> {columns[name], size} end])
+
+  # The side rows a chunk's delta holds, each `{at, j}` where it reads, ascending, and the
+  # rows: none with no delta; `:repack` for a delta that deletes or replaces base rows.
+  defp sides(%__MODULE__{delta: nil}), do: {:ok, [], []}
+
+  defp sides(%__MODULE__{delta: %Delta{deleted: deleted, predicates: [], side: side}} = chunk) do
+    case {MapSet.size(deleted), chunk.read} do
+      {0, %{refs: {:sides, at}}} -> {:ok, at, side}
+      {0, %{refs: _tuple}} -> {:ok, read_sides(refs(chunk)), side}
+      _other -> :repack
+    end
+  end
+
+  defp sides(%__MODULE__{}), do: :repack
+
+  defp read_sides(refs), do: for({{:side, j}, at} <- Enum.with_index(refs), do: {at, j})
+
+  # Where each row of the chunk as read is held, in order (`ref/2`): a read view's refs,
+  # or its side rows' places among the base's rows.
+  defp refs(%__MODULE__{read: %{refs: {:sides, sides}}, size: size}),
+    do: expanded(sides, 0, 0, size)
+
+  defp refs(%__MODULE__{read: %{refs: refs}}), do: Tuple.to_list(refs)
+
+  defp expanded(_sides, at, _base, size) when at == size, do: []
+
+  defp expanded([{at, j} | sides], at, base, size),
+    do: [{:side, j} | expanded(sides, at + 1, base, size)]
+
+  defp expanded(sides, at, base, size),
+    do: [{:base, base} | expanded(sides, at + 1, base + 1, size)]
+
+  # Row `i` of the chunk as read among its side rows' places: a side row, or the base row
+  # with as many before it as side rows read before `i`.
+  defp side_ref([{i, j} | _sides], i, _before), do: {:side, j}
+  defp side_ref([{at, _j} | sides], i, before) when at < i, do: side_ref(sides, i, before + 1)
+  defp side_ref(_sides, i, before), do: {:base, i - before}
+
+  # The side rows' places once `placements` are made, ascending: a held side row moved past
+  # every row placed at or before it, the `i`th placed row at its place and the `i` before
+  # it, numbered from `k`, the side rows held.
+  defp moved_sides(held, placements, k) do
+    placed =
+      placements
+      |> Enum.with_index()
+      |> Enum.map(fn {{at, _row}, i} -> {at + i, k + i} end)
+
+    moved = moved(held, Enum.map(placements, &elem(&1, 0)), 0)
+    :lists.merge(moved, placed)
+  end
+
+  defp moved([], _ats, _n), do: []
+
+  defp moved([{p, _j} | _held] = all, [at | ats], n) when at <= p,
+    do: moved(all, ats, n + 1)
+
+  defp moved([{p, j} | held], ats, n), do: [{p + n, j} | moved(held, ats, n)]
+
+  # Every column with the placed rows' packed pieces spliced in where they go.
+  defp spliced(header, view, packed, placements, size) do
+    runs = runs(placements, 0, [])
+
+    Enum.reduce_while(header, {:ok, %{}}, fn {name, _type}, {:ok, columns} ->
+      column = Map.fetch!(view, name)
+      piece = Map.fetch!(packed, name)
+
+      pieces =
+        Enum.flat_map(runs, fn {from, to, first, n} ->
+          held = if to > from, do: [{Column.slice(column, from, to - from), to - from}], else: []
+          held ++ [{Column.slice(piece, first, n), n}]
+        end)
+
+      last = runs |> List.last() |> elem(1)
+
+      pieces =
+        if size > last,
+          do: pieces ++ [{Column.slice(column, last, size - last), size - last}],
+          else: pieces
+
+      case Splice.splice(pieces) do
+        {:ok, joined} -> {:cont, {:ok, Map.put(columns, name, joined)}}
+        :repack -> {:halt, :repack}
+      end
+    end)
+  end
+
+  # The placements as runs: `{from, to, first, n}`, the held rows from `from` to `to` and
+  # then the `n` placed rows from the `first`.
+  defp runs([], _first, acc), do: Enum.reverse(acc)
+
+  defp runs([{at, _row} | rest], first, acc) do
+    {same, rest} = Enum.split_while(rest, &(elem(&1, 0) == at))
+
+    from =
+      case acc do
+        [{_from, to, _first, _n} | _] -> to
+        [] -> 0
+      end
+
+    n = length(same) + 1
+    runs(rest, first + n, [{from, at, first, n} | acc])
+  end
+
   # The runs of slots `0..size - 1` left without the ascending `gone`, each `{first, n}`
   # with `n > 0`, and how many slots they hold: found from `gone` alone.
   defp kept_runs(gone, size) do
@@ -421,7 +565,7 @@ defmodule Macaw.Data.Table.Chunk do
   defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather(column, slots(runs))}
 
   defp kept({:dictionary, _, _, _, nil} = column, runs),
-    do: column |> Column.gather(slots(runs)) |> renumbered()
+    do: column |> Column.gather(slots(runs)) |> Splice.renumbered()
 
   defp kept(_column, _runs), do: :repack
 
@@ -440,44 +584,6 @@ defmodule Macaw.Data.Table.Chunk do
 
   defp present(_general), do: :repack
 
-  # A gathered dictionary as packing its values builds it: each present slot's code the
-  # order its string first appears among the kept, a missing slot's 0, the dictionary the
-  # strings named, in that order.
-  defp renumbered({:dictionary, codes, validity, dictionary, nil}) do
-    strings = dictionary |> Column.dictionary_strings() |> List.to_tuple()
-    n = div(byte_size(codes), 4)
-
-    {codes, _seen, named, _next} =
-      Enum.reduce(0..(n - 1)//1, {[], %{}, [], 0}, fn i, {out, seen, named, next} ->
-        <<_::binary-size(^i * 4), code::little-32, _::binary>> = codes
-
-        cond do
-          Bitmap.at(validity, i) == 0 ->
-            {[<<0::32>> | out], seen, named, next}
-
-          is_map_key(seen, code) ->
-            {[<<seen[code]::little-32>> | out], seen, named, next}
-
-          true ->
-            {[<<next::little-32>> | out], Map.put(seen, code, next), [code | named], next + 1}
-        end
-      end)
-
-    {offsets, data, _at} =
-      named
-      |> Enum.reverse()
-      |> Enum.reduce({[<<0::32>>], [], 0}, fn code, {offsets, data, at} ->
-        s = elem(strings, code)
-        at = at + byte_size(s)
-        {[<<at::signed-little-32>> | offsets], [s | data], at}
-      end)
-
-    dictionary =
-      {IO.iodata_to_binary(Enum.reverse(offsets)), IO.iodata_to_binary(Enum.reverse(data))}
-
-    {:ok, {:dictionary, IO.iodata_to_binary(Enum.reverse(codes)), validity, dictionary, nil}}
-  end
-
   # Whether a bitmap has a bit set: its padding bits are 0.
   defp present?(validity), do: validity != <<0::size(bit_size(validity))>>
 
@@ -486,6 +592,7 @@ defmodule Macaw.Data.Table.Chunk do
   # read view says. A cold chunk is fetched for it.
   @spec ref(t(), non_neg_integer()) :: {:base | :side, non_neg_integer()}
   def ref(%__MODULE__{delta: nil, fetch: nil}, i), do: {:base, i}
+  def ref(%__MODULE__{read: %{refs: {:sides, sides}}}, i), do: side_ref(sides, i, 0)
   def ref(%__MODULE__{read: %{refs: refs}}, i), do: elem(refs, i)
   def ref(%__MODULE__{} = chunk, i), do: chunk |> read() |> Enum.at(i) |> elem(1)
 
@@ -541,9 +648,10 @@ defmodule Macaw.Data.Table.Chunk do
   # The chunk as read, a row map each with where it is held: `{:base, i}` or `{:side, j}`.
   # A cold chunk is fetched for it.
   @spec read(t()) :: [{map(), {:base | :side, non_neg_integer()}}]
-  def read(%__MODULE__{read: %{columns: columns, refs: refs}} = chunk) do
+  def read(%__MODULE__{read: %{columns: columns}} = chunk) do
     names = for {name, _type} <- chunk.header, do: name
-    n = tuple_size(refs)
+    refs = refs(chunk)
+    n = length(refs)
 
     rows =
       case names do
@@ -556,7 +664,7 @@ defmodule Macaw.Data.Table.Chunk do
           |> Enum.zip_with(&Map.new(Enum.zip(names, &1)))
       end
 
-    Enum.zip(rows, Tuple.to_list(refs))
+    Enum.zip(rows, refs)
   end
 
   def read(%__MODULE__{} = chunk), do: read_base(chunk)
@@ -931,10 +1039,10 @@ defmodule Macaw.Data.Table.Chunk do
   # each inserted row lies in the chunk as read, `base` and `side` (tuples of positions,
   # `nil` for a removed base row).
   @spec changes(t()) :: map()
-  def changes(%__MODULE__{delta: delta, read: %{refs: refs}} = chunk) when delta != nil do
+  def changes(%__MODULE__{delta: delta, read: %{}} = chunk) when delta != nil do
     {base, side} =
-      refs
-      |> Tuple.to_list()
+      chunk
+      |> refs()
       |> Enum.with_index()
       |> Enum.reduce(
         {Tuple.duplicate(nil, chunk.base_rows), Tuple.duplicate(nil, length(delta.side))},

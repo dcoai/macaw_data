@@ -12,7 +12,7 @@ defmodule Macaw.Data.TableAppendJoinTest do
 
   alias Macaw.Data.{Schema, Table}
   alias Macaw.Data.Table.Chunk
-  alias Macaw.Data.Test.ApplyReference
+  alias Macaw.Data.Test.{ApplyReference, AsRead}
 
   @t0 ~U[2026-01-01 00:00:00Z]
   @rows Table.chunk_rows()
@@ -197,7 +197,8 @@ defmodule Macaw.Data.TableAppendJoinTest do
     {applied, faults, unheld} = Table.apply(table, change)
     {chunks, next, ref_faults, ref_unheld} = ApplyReference.run(state(table), change)
 
-    assert chunks(applied) == Enum.reject(chunks, &(Chunk.size(&1) == 0))
+    chunks = Enum.reject(chunks, &(Chunk.size(&1) == 0))
+    assert AsRead.chunks(chunks(applied), chunks) == chunks
     {applied.next, faults, unheld} == {next, ref_faults, ref_unheld}
   end
 

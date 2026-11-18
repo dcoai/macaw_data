@@ -8,7 +8,7 @@ defmodule Macaw.Data.Table.Apply do
   # guesses.
 
   alias Macaw.Data.{Schema, Table}
-  alias Macaw.Data.Table.{Chunk, Column, Delta, Identity, Origin}
+  alias Macaw.Data.Table.{Bitmap, Chunk, Column, Delta, Identity, Origin}
 
   @doc false
   # `{chunks, next, faults, unheld, index}`: the table's whole chunks after the change, the
@@ -311,8 +311,11 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   # An open chunk without its rows `gone`: cut where its columns lie, else its other rows
-  # packed again; no chunk when none is left. With how many chunks are then laid.
+  # packed again; no chunk when none is left. With how many chunks are then laid. Late
+  # rows it holds as side rows are merged into its base first, which reads as it does.
   defp cut(state, n, chunk, gone, ctx) do
+    chunk = Chunk.compact(chunk)
+
     case Chunk.without_rows(chunk, gone) do
       {:ok, cut} ->
         {%{state | chunks: [cut | state.chunks]}, n + 1}
@@ -606,14 +609,95 @@ defmodule Macaw.Data.Table.Apply do
   defp packed(_group, _rows, _ctx), do: nil
 
   # Each late row into the first chunk whose last row comes after it, every chunk written
-  # once with all its late rows (macaw_data#342): its rows and theirs sorted stably and
-  # packed, the order placing them one at a time gives, a held row first among equals and
-  # the late ones in the order they came. Each row finds the chunk it would after the ones
-  # before it: placing a row sorts its chunk, so the chunk's last row is then its greatest,
-  # which is read once, the first time a row is placed in it.
+  # once with all its late rows (macaw_data#342). A source's table is in the order of the
+  # window field its origin names (spec/01 §1.5; `Table.new/2` refuses one that is not), so
+  # placing rows before a chunk's last leaves its last, and each row's chunk is found from
+  # the last keys alone. The rows go in as side rows of the chunk's delta, each where it
+  # reads (macaw_data#356): after every row not later than it, so a held row comes first
+  # among equals and the late ones in the order they came, the order a stable sort of the
+  # chunk's rows and then theirs gives. Neither its base nor its other side rows are read,
+  # sorted or packed again (`Chunk.placed/3`). A chunk the rows can't be spliced into
+  # exactly is written again from all its rows, in that order. A table under a window
+  # field its origin does not name is sorted as its chunks are written (`sorting/3`).
   defp placed([], state, _ctx), do: state
 
   defp placed(late, state, ctx) do
+    if Origin.ordered_by(ctx.origin) == ctx.time,
+      do: sides(late, state, ctx),
+      else: sorting(late, state, ctx)
+  end
+
+  defp sides(late, state, ctx) do
+    lasts = state.chunks |> Enum.map(&last_key([&1], ctx)) |> List.to_tuple()
+
+    targets = Enum.map(late, fn row -> {target(lasts, 0, key(row, ctx)), row} end)
+
+    state =
+      targets
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce(state, fn {k, rows}, state ->
+        chunk = Enum.at(state.chunks, k)
+        written = late_rows(chunk, rows, ctx)
+
+        %{
+          state
+          | chunks: List.replace_at(state.chunks, k, written),
+            touched: MapSet.put(state.touched, Chunk.id(written))
+        }
+      end)
+
+    Enum.reduce(targets, state, fn {k, row}, state ->
+      index(state, row, Chunk.id(Enum.at(state.chunks, k)), ctx)
+    end)
+  end
+
+  # The first chunk from `k` whose last key is after `key`.
+  defp target(lasts, k, key) do
+    if elem(lasts, k) > key, do: k, else: target(lasts, k + 1, key)
+  end
+
+  # A chunk with its late `rows`, in the window field's order: placed as side rows where
+  # each reads, found by binary search over the window column as read; else the chunk
+  # written again from its rows and theirs, sorted stably.
+  defp late_rows(chunk, rows, ctx) do
+    with probe when probe != nil <- placing_probe(chunk, ctx),
+         size = Chunk.size(chunk),
+         placements = for(row <- rows, do: {search(probe, key(row, ctx), 0, size), row}),
+         {:ok, placed} <- Chunk.placed(chunk, ctx.time, placements) do
+      placed
+    else
+      _rewrite ->
+        held = for {row, _ref} <- Chunk.read(chunk), do: row
+        {:ok, written} = Chunk.of_rows(ctx.header, ordered(held ++ rows, ctx), Chunk.id(chunk))
+        written
+    end
+  end
+
+  # The order key of row `i` of a chunk as read, from its window column's buffer
+  # (`probe/1`), a missing value after every value; `nil` where the chunk holds no window
+  # column, or one of a form with no position to search.
+  defp placing_probe(chunk, ctx) do
+    with true <- List.keymember?(ctx.header, ctx.time, 0),
+         column = Chunk.packed(chunk, ctx.time),
+         probe when probe != nil <- probe(column) do
+      validity = Column.validity(column)
+
+      if Bitmap.all?(validity, Chunk.size(chunk)),
+        do: probe,
+        else: fn i -> if Bitmap.at(validity, i) == 1, do: probe.(i), else: {1, 0} end
+    else
+      _none -> nil
+    end
+  end
+
+  # Late rows of a table whose rows need not be in the window field's order (a window field
+  # its schema names and its origin does not), each into the first chunk whose last row
+  # comes after it, every chunk written once with all its late rows: its rows and theirs
+  # sorted stably and packed, the order placing them one at a time gives, a held row first
+  # among equals and the late ones in the order they came. Each row finds the chunk it
+  # would after the ones before it: placing a row sorts its chunk, so the chunk's last row
+  # is then its greatest, which is read once, the first time a row is placed in it.
+  defp sorting(late, state, ctx) do
     lasts = state.chunks |> Enum.map(&last_key([&1], ctx)) |> List.to_tuple()
 
     # Each chunk placed in: its held rows, read once, and the late rows it takes, the last
@@ -623,7 +707,7 @@ defmodule Macaw.Data.Table.Apply do
     {placed, targets, _lasts} =
       Enum.reduce(late, {%{}, [], lasts}, fn row, {placed, targets, lasts} ->
         key = key(row, ctx)
-        {k, lasts} = target(lasts, 0, key, placed, ctx)
+        {k, lasts} = sorting_target(lasts, 0, key, placed, ctx)
 
         {held, group} =
           case placed do
@@ -654,7 +738,7 @@ defmodule Macaw.Data.Table.Apply do
   # The first chunk from `k` whose last key is after `key`, and the last keys with any
   # placed chunk's read on the way: its held rows' greatest key or its late rows', the
   # last once they are sorted.
-  defp target(lasts, k, key, placed, ctx) do
+  defp sorting_target(lasts, k, key, placed, ctx) do
     {last, lasts} =
       case elem(lasts, k) do
         {:placed, late} ->
@@ -666,7 +750,7 @@ defmodule Macaw.Data.Table.Apply do
           {last, lasts}
       end
 
-    if last > key, do: {k, lasts}, else: target(lasts, k + 1, key, placed, ctx)
+    if last > key, do: {k, lasts}, else: sorting_target(lasts, k + 1, key, placed, ctx)
   end
 
   # The order key of the last held row, nothing held before everything: read from the
@@ -881,8 +965,11 @@ defmodule Macaw.Data.Table.Apply do
     state
   end
 
-  # The last chunk with `rows` after its held rows: joined, or written again whole.
+  # The last chunk with `rows` after its held rows: joined, or written again whole. Late
+  # rows it holds as side rows are merged into its base first (`Chunk.compact/1`).
   defp fill(chunk, rows, inserted, ctx) do
+    chunk = Chunk.compact(chunk)
+
     case Chunk.written_from(chunk, Chunk.size(chunk), rows, packed(rows, inserted, ctx)) do
       {:ok, chunk} ->
         chunk
