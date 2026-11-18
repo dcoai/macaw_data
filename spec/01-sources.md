@@ -188,6 +188,7 @@ column_types/1 types a column by its whole, a column of color terms :color, one 
   - **`append/2`** adds another table's chunks after the table's own. The two have the same names in the same order, each of the same type; another table is `{:error, {:columns, expected, given}}`, each a list of `{name, type}`.
   - **`trim/2`** drops the oldest rows: it drops every chunk wholly before the cut, and moves the first that remains to start at the cut. A dropped chunk is in no entry of `chunks/1`, so it is freed once nothing else references it.
   - **`slice/3`** keeps the chunks the run spans, cut at both ends. It pins only those chunks.
+- **A trim's edge is made whole by a cut** (macaw_data#381). `apply/2` (§1.1.4) writes whole chunks, so a change to a table whose first view starts inside its chunk first writes that view as a chunk of its own, the same id (a table of no origin's named by its digest): each column's run is cut where it lies, as a withdrawal's kept runs are (§1.1.4), nothing decoded, and the chunk hashed once. It is byte for byte the chunk packing the view's rows builds, id and digest alike; a chunk with a delta or a cold base, and a column a cut repacks, is written from its rows. So a holding at its limit (§4), trimmed on every drain, costs each drain the cut and its hash, never its edge chunk's rows read and packed again.
 - **The packed buffers are read per chunk:** `column/2` reads each view's slice of its chunk's column, in order.
 
 ```test:table-chunks
@@ -196,6 +197,14 @@ new/1 builds canonical chunks of chunk_rows/0 rows from the first, the last shor
 
 ```test:table-append-trim
 appending and trimming give the contents a fresh build of the same rows would have, for generated rows, chunkings and cuts; append copies no chunk and refuses a table of other names or types; trim drops every chunk wholly before the cut, and a dropped chunk is in no entry of chunks/1
+```
+
+```test:trim-edge-cut
+for generated chunks of every form (numbers of each form, text, binary, categories with and without booleans, UTC, mixed-precision, naive, zoned and date times, colors, points, terms), with gaps, and views of them at every first row and count, the view cut from its chunk is byte for byte the chunk packing the view's rows builds, id and digest alike; a trimmed table, changed, makes its edge whole as packing its rows does; a run past the chunk, or of no row, is refused
+```
+
+```test:push-limit-drain-cost
+each of 10 successive 1-row drains into an unordered holding of 50,000 rows at its limit, trimmed every drain, is under 200,000 reductions and within 120,000 of the same drain below the limit, measured on the Elixir path
 ```
 
 #### 1.1.2 Identity is the contents {#sources-table-identity}

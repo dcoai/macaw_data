@@ -170,16 +170,26 @@ defmodule Macaw.Data.Table.Reshape do
   end
 
   # The table's chunks, each whole: a view that reads part of its chunk written as a chunk
-  # of its own, of the same id.
+  # of its own, of the same id (a table of no origin's named by its digest). Its columns
+  # are cut where they lie (`Chunk.cut/4`, macaw_data#381), so a trim's edge costs a drain
+  # a cut and a hash, never a repack of its rows; a chunk that can't be cut so (a delta, a
+  # cold base, a form a cut repacks) is written from its rows.
   defp whole(%Table{chunks: views} = table) do
     for {chunk, first, count} <- views do
       if first == 0 and count in [nil, Chunk.size(chunk)] do
         chunk
       else
-        rows = Rows.table_rows(%Table{table | chunks: [{chunk, first, count}], size: count})
         id = if table.origin, do: Chunk.id(chunk)
-        {:ok, chunk} = Chunk.of_rows(header(table), rows, id)
-        chunk
+
+        case Chunk.cut(chunk, first, count, id) do
+          {:ok, chunk} ->
+            chunk
+
+          :repack ->
+            rows = Rows.table_rows(%Table{table | chunks: [{chunk, first, count}], size: count})
+            {:ok, chunk} = Chunk.of_rows(header(table), rows, id)
+            chunk
+        end
       end
     end
   end

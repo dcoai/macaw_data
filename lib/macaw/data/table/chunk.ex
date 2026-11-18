@@ -370,18 +370,37 @@ defmodule Macaw.Data.Table.Chunk do
       )
       when is_binary(d) do
     case kept_runs(gone |> Enum.uniq() |> Enum.sort(), size) do
-      {[], 0} ->
-        :repack
-
-      {runs, n} ->
-        case kept_columns(chunk.header, chunk.columns, runs) do
-          {:ok, columns} -> {:ok, build(chunk.header, columns, n, chunk.id)}
-          :repack -> :repack
-        end
+      {[], 0} -> :repack
+      {runs, n} -> kept_chunk(chunk, runs, n, chunk.id)
     end
   end
 
   def without_rows(%__MODULE__{}, _gone), do: :repack
+
+  @doc false
+  # The chunk's `count` rows from `first` as a chunk of their own (macaw_data#381): a
+  # view a trim left of it made whole, each column's run cut where it lies as
+  # `without_rows/2` cuts it, nothing decoded, hashed once, its id `id` (its digest for
+  # `nil`). `:repack` where `without_rows/2` repacks, and for no row.
+  @spec cut(t(), non_neg_integer(), pos_integer(), term()) :: {:ok, t()} | :repack
+  def cut(
+        %__MODULE__{delta: nil, fetch: nil, derivation: nil, digest: d, size: size} = chunk,
+        first,
+        count,
+        id
+      )
+      when is_binary(d) and is_integer(first) and first >= 0 and is_integer(count) and
+             count > 0 and first + count <= size,
+      do: kept_chunk(chunk, [{first, count}], count, id)
+
+  def cut(%__MODULE__{}, _first, _count, _id), do: :repack
+
+  defp kept_chunk(chunk, runs, n, id) do
+    case kept_columns(chunk.header, chunk.columns, runs) do
+      {:ok, columns} -> {:ok, build(chunk.header, columns, n, id)}
+      :repack -> :repack
+    end
+  end
 
   @doc false
   # The chunk with late `rows` placed as side rows of its delta (macaw_data#356): its base
@@ -624,6 +643,7 @@ defmodule Macaw.Data.Table.Chunk do
     end
   end
 
+  defp kept({:text, _, _, _} = column, [{first, n}]), do: {:ok, Column.cut(column, first, n)}
   defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather(column, slots(runs))}
 
   defp kept({:dictionary, _, _, _, nil} = column, runs),

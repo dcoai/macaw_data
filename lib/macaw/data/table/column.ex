@@ -1055,6 +1055,23 @@ defmodule Macaw.Data.Table.Column do
   def slice({:terms, _codes, _validity, _terms} = column, first, n),
     do: Terms.slice(column, first, n)
 
+  @doc false
+  # A text or binary column's `n` values from `first` as the column packing them alone
+  # gives (macaw_data#381): its offsets from 0, its data only theirs, so unlike `slice/3`
+  # the cut holds nothing of the values around it. Read in one pass over its offsets.
+  @spec cut(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def cut({form, offsets, data, validity}, first, n) when form in [:text, :binary] do
+    <<from::signed-little-32>> = binary_part(offsets, first * 4, 4)
+    <<to::signed-little-32>> = binary_part(offsets, (first + n) * 4, 4)
+
+    rebased =
+      for <<o::signed-little-32 <- binary_part(offsets, first * 4, (n + 1) * 4)>>,
+        into: <<>>,
+        do: <<o - from::little-32>>
+
+    {form, rebased, binary_part(data, from, to - from), Bitmap.slice(validity, first, n)}
+  end
+
   # -- concatenating ----------------------------------------------------------------------
 
   @doc false
