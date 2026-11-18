@@ -739,6 +739,31 @@ defmodule Macaw.Data.Operations.TransformsTest do
       agrees(%{op: "sum", field: :a, by: :k}, @rows)
     end
 
+    # macaw_data#348: a `by` column the input lacks reads `nil` throughout, so every row is
+    # the one `nil` group, whatever the field's column form, as by a column of `nil`s.
+    @tag verifies: "operations-group-rows"
+    test "a by column the input lacks is one nil group, as by a column of nils" do
+      t0 = ~U[2026-01-01 00:00:00Z]
+      rows = for i <- 1..4, do: %{n: i, f: i * 0.5, t: DateTime.add(t0, i)}
+      nils = Enum.map(rows, &Map.put(&1, :zz, nil))
+
+      assert run(%{op: "sum", field: :n, by: :zz}, rows) == [%{:zz => nil, "sum" => 10}]
+
+      for field <- [:n, :f, :t], fun <- ~w(count min box), {field, fun} != {:t, "box"} do
+        node = %{op: "aggregate", field: field, fn: fun, by: :zz}
+        assert run(node, rows) == run(node, nils), inspect(node)
+      end
+
+      assert run(%{op: "aggregate", field: :f, fn: ["sum", "box"], by: :zz}, rows) ==
+               run(%{op: "aggregate", field: :f, fn: ["sum", "box"], by: :zz}, nils)
+
+      # `fold` removes `n`, so the next step's `by: :n` names a column its input lacks.
+      nodes = [%{op: "fold", fields: [:n]}, %{op: "aggregate", field: :f, fn: "count", by: :n}]
+
+      assert @registry |> Operations.apply!(nodes, rows) |> Table.rows!() ==
+               [%{:n => nil, "count" => 4}]
+    end
+
     @tag verifies: "operations-group-rows"
     test "aggregate applies the named statistic per group, nils dropped, by one field or several" do
       rows = [

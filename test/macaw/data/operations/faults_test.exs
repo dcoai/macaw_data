@@ -98,6 +98,95 @@ defmodule Macaw.Data.Operations.FaultsTest do
              {:error, [{[0, "field"], {:reads, :number}}]}
   end
 
+  # macaw_data#348: `fold` removes `c`, so `aggregate` by `"c"` groups by a column its input
+  # lacks, which reads `nil` throughout (spec/04 §4): one `nil` group. Grouping by a number
+  # or time column's slots (#337) read the missing column's slots and raised `KeyError`.
+  @tag verifies: "operations-run-faults"
+  test "grouping by a column an earlier step removed is one nil group, never a raise" do
+    nodes = [%{op: "fold", fields: ["c"]}, %{op: "aggregate", fn: "count", field: "a", by: "c"}]
+    assert {:ok, table} = Operations.apply(@registry, nodes, [%{"a" => 0, "c" => 0}])
+    assert Table.rows!(table) == [%{"c" => nil, "count" => 1}]
+  end
+
+  # The audit of #348: every step reading a column by name, with each such option naming a
+  # column the input lacks, over each column form beside it, one chunk or two, answers a
+  # table or faults. `aggregate` and `sum` by the missing column (the only steps that
+  # raised) equal the same step by a column every row of which is `nil`.
+  @tag verifies: "operations-run-faults"
+  test "every step naming a column its input lacks answers a table or faults, never a raise" do
+    t0 = ~U[2026-01-01 00:00:00Z]
+
+    rows =
+      for i <- 0..9 do
+        %{
+          "n" => i,
+          "f" => i * 1.5,
+          "t" => DateTime.add(t0, i * 60),
+          "c" => Enum.at(~w(x y), rem(i, 2))
+        }
+      end
+
+    {:ok, one} = Table.from(rows)
+    {:ok, head} = Table.from(Enum.take(rows, 5))
+    {:ok, tail} = Table.from(Enum.drop(rows, 5))
+    {:ok, two} = Table.append(head, tail)
+    {:ok, nils} = Table.from(Enum.map(rows, &Map.put(&1, "zz", nil)))
+    present = ~w(n f t c)
+
+    grouped =
+      for field <- present,
+          fun <- ~w(count sum mean min max extent first last distinct box quantile slope delta) do
+        node = %{"op" => "aggregate", "fn" => fun, "field" => field, "by" => "zz"}
+        if fun == "quantile", do: Map.put(node, "p", 0.5), else: node
+      end ++ for(field <- present, do: %{"op" => "sum", "field" => field, "by" => "zz"})
+
+    for node <- grouped, table <- [one, two] do
+      assert answered(Operations.apply(@registry, [node], table)) ==
+               answered(Operations.apply(@registry, [node], nils)),
+             inspect(node)
+    end
+
+    named =
+      [
+        %{"op" => "aggregate", "fn" => "sum", "field" => "zz"},
+        %{"op" => "aggregate", "fn" => "slope", "field" => ["zz", "n"]},
+        %{"op" => "sum", "field" => "zz", "by" => "c"},
+        %{"op" => "bin", "field" => "zz"},
+        %{"op" => "bin", "field" => "zz", "fn" => "box"},
+        %{"op" => "bucket", "field" => "zz", "every" => 60},
+        %{"op" => "cumulative", "field" => "zz"},
+        %{"op" => "cumulative", "field" => "n", "order" => "zz", "by" => "zz"},
+        %{"op" => "density", "field" => "n", "by" => "zz"},
+        %{"op" => "density", "field" => "zz"},
+        %{"op" => "explode", "field" => "zz"},
+        %{"op" => "filter", "field" => "zz", "test" => "eq", "value" => 1},
+        %{"op" => "fold", "fields" => ["zz", "n"]},
+        %{"op" => "lttb", "fields" => ["zz", "n"], "n" => 3},
+        %{"op" => "lttb", "fields" => ["t", "zz"], "n" => 3},
+        %{"op" => "m4", "fields" => ["zz", "n"], "width" => 2},
+        %{"op" => "m4", "fields" => ["t", "zz"], "width" => 2},
+        %{"op" => "outliers", "field" => "n", "by" => "zz"},
+        %{"op" => "outliers", "field" => "zz"},
+        %{"op" => "sort", "field" => "zz"},
+        %{"op" => "spectrum", "field" => "n", "time" => "zz"},
+        %{"op" => "spectrum", "field" => "zz"},
+        %{"op" => "stack", "fields" => ["zz", "n"]},
+        %{"op" => "stack", "fields" => ["n"], "order" => ["zz"]},
+        %{"op" => "time_parts", "field" => "zz", "parts" => ["year", "hour"]},
+        %{"op" => "unpack", "field" => "zz", "keys" => ["k"]},
+        %{"op" => "window", "field" => "zz", "from" => [1, :minute]}
+      ]
+
+    for node <- named, table <- [one, two] do
+      assert match?({:ok, %Table{}}, Operations.apply(@registry, [node], table)) or
+               match?({:error, [_ | _]}, Operations.apply(@registry, [node], table)),
+             inspect(node)
+    end
+  end
+
+  defp answered({:ok, table}), do: {:ok, Table.rows!(table)}
+  defp answered({:error, _faults} = error), do: error
+
   defp checked(node) do
     {:ok, checked} = Operations.validate(@registry, [node], %{})
     checked

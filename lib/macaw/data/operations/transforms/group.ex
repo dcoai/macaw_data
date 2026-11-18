@@ -426,6 +426,12 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
       {{_field, name}, []} ->
         view |> over(aggregate, name, options) |> one_group()
 
+      # A `by` column the rows lack reads `nil` throughout (spec/04 §4): every row is the
+      # one `nil` group, its state the field's packed run's, as without `by`. No slot of
+      # it is read, since it has none (macaw_data#348).
+      {{_field, name}, [nil]} ->
+        view |> over(aggregate, name, options) |> one_group([nil])
+
       {{_field, name}, [by]} when name != nil ->
         case dictionary(view, by) do
           {_codes, _validity, strings} = dictionary ->
@@ -567,9 +573,7 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   defp bit(bitmap, i), do: :binary.at(bitmap, i >>> 3) >>> (i &&& 7) &&& 1
 
   # A dictionary column's codes, their validity and its strings by code, unsliced, read by
-  # slot; a column of another form, or none, is read as its values.
-  defp dictionary(_view, nil), do: :values
-
+  # slot; a column of another form is read as its values.
   defp dictionary({chunk, _first, _count}, name) do
     case Chunk.packed(chunk, name) do
       {:dictionary, codes, validity, dictionary, nil} ->
@@ -815,8 +819,10 @@ defmodule Macaw.Data.Operations.Transforms.Aggregate do
   defp read(_step, state, nil), do: state
   defp read(step, state, reading), do: step.(state, reading)
 
-  defp one_group({_state, _first, 0}), do: {[], %{}, %{}}
-  defp one_group({state, first, n}), do: {[[]], %{[] => state}, %{[] => {first, n}}}
+  # One group of every row under `key`: `[]` without `by`, `[nil]` by a column the rows lack.
+  defp one_group(run, key \\ [])
+  defp one_group({_state, _first, 0}, _key), do: {[], %{}, %{}}
+  defp one_group({state, first, n}, key), do: {[key], %{key => state}, %{key => {first, n}}}
 
   # The groups under their keys as the step names them, `name` a fold key's.
   defp named({order, groups}, name) do
