@@ -153,6 +153,10 @@ test:
   extends: .zig
   stage: test
   variables:
+    # The run's flips (a test that passed and now fails, or the reverse), kept as an
+    # artifact even when the job fails, for `mix surfex.failures --ingest`
+    # (dco-tek/macaw/macaw#363).
+    SURFEX_TRANSITIONS_OUT: _build/surfex/transitions.out
     MACAW_DATA_NATIVE: required
   script:
     - mix compile --warnings-as-errors
@@ -161,6 +165,11 @@ test:
     # Spec, tests and code aligned (macaw_compose spec/00 §4.1): the status reads this
     # job's test run as evidence, so it runs right after it, in the same job.
     - mix surfex.status
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - _build/surfex/transitions.out
 
 # A flake shows itself (ci/stress.exs, the family's copy, dco-tek/macaw/macaw#280, #286):
 # the weekly schedule whose variable STRESS is true runs the suite 18 times, six at once,
@@ -179,9 +188,19 @@ stress:
 test-elixir:
   extends: .elixir
   stage: test
+  variables:
+    # The run's flips (a test that passed and now fails, or the reverse), kept as an
+    # artifact even when the job fails, for `mix surfex.failures --ingest`
+    # (dco-tek/macaw/macaw#363).
+    SURFEX_TRANSITIONS_OUT: _build/surfex/transitions.out
   script:
     - mix compile --warnings-as-errors
     - mix test --warnings-as-errors
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - _build/surfex/transitions.out
 
 # As an adopter first meets it (#76): the Hex package, built from this checkout, compiled
 # and started by a minimal app that lists no zigler. Any `[error]` line, a `loaded?` other
