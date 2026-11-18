@@ -95,7 +95,8 @@ defmodule Macaw.Data.Source.Push do
     drained: 0,
     index: nil,
     changes: %{start: %{}, now: %{}},
-    hashing: %{}
+    hashing: %{},
+    writes: %{}
   ]
 
   @typedoc "A buffered message: a snapshot, or an increment and its number."
@@ -121,7 +122,8 @@ defmodule Macaw.Data.Source.Push do
           drained: non_neg_integer(),
           index: {[String.t()], map()} | nil,
           changes: %{start: map(), now: map()},
-          hashing: map()
+          hashing: map(),
+          writes: %{term() => pos_integer()}
         }
 
   @doc """
@@ -266,8 +268,18 @@ defmodule Macaw.Data.Source.Push do
         &take(&2, &1, describe)
       )
       |> gap()
+      |> written()
 
     kept_errors(drained, drained.errors, held)
+  end
+
+  # Each chunk the drain changed has its write count moved, one dropped none
+  # (macaw_data#377): learned from the drain's changes, so it costs the chunks changed.
+  defp written(push) do
+    %{changed: changed, dropped: dropped} = changed(push)
+    writes = Map.drop(push.writes, dropped)
+    writes = Enum.reduce(changed, writes, fn {id, _v}, w -> Map.update(w, id, 1, &(&1 + 1)) end)
+    %{push | writes: writes}
   end
 
   # How many errors are held (spec/01 §4, macaw_data#364): the newest `@errors_held`.
@@ -401,6 +413,22 @@ defmodule Macaw.Data.Source.Push do
     dropped = for {id, :gone} <- now, Map.get(start, id) != :new, do: id
     %{changed: changed, dropped: dropped}
   end
+
+  @doc """
+  A held chunk's routing version's count (macaw_data#377, spec/01 §1.1.3): how many
+  drains have changed the chunk of id `id` since it was first held, `nil` for one not
+  held. With its id it is `{id, write_seq}`, the cheap version a holder routes changes
+  by: it moves by one on each drain that changes the chunk (`changed/1`) and never
+  otherwise, where the chunk's version (`Chunk.version/1`) is its content's identity. A
+  snapshot's handoff moves the chunks it changes as any drain does; a chunk dropped has
+  no count, and one held after starts at 1.
+
+      iex> alias Macaw.Data.Source.Push
+      iex> Push.write_seq(Push.new!(:ticks, make_ref()), {:ticks, 1, 0})
+      nil
+  """
+  @spec write_seq(t(), term()) :: pos_integer() | nil
+  def write_seq(%__MODULE__{writes: writes}, id), do: Map.get(writes, id)
 
   # -- what a drain changed (macaw_data#378) ----------------------------------------------
 
@@ -855,6 +883,7 @@ defmodule Macaw.Data.Source.Push do
 
     held = %{held | rows: rows, served: %{served | window: window}}
     push = trimmed_chunks(push, table, dropped)
+    push = %{push | writes: Map.drop(push.writes, changed(push).dropped)}
     %{push | held: held, trimmed: Window.latest(push.trimmed, from), index: index}
   end
 
