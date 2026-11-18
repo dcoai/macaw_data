@@ -69,9 +69,11 @@ defmodule Macaw.Data.DrainByPlaceCostTest do
   # - by row count, 10 and 100 chunks: 1,000 retractions through the index 1,693,591 and
   #   1,695,841 (1,821,643 and 2,811,973); 1,000 late rows 10,312,709 and 10,323,358
   #   (10,333,914 and 10,339,907), the chunks they go into placed and hashed.
-  # What grows with the chunks is laying them once: about 50 reductions a chunk.
+  # What grows with the chunks is laying them once: about 50 reductions a chunk. With the
+  # index packed off the heap (macaw_data#373) the retractions by row count cost 1,909,602
+  # and 1,939,859: each lookup bisects ten times the keys at 100 chunks, a few more steps.
   @slots_growth 100_000
-  @count_growth 20_000
+  @count_growth 50_000
 
   @tag verifies: "drain-by-place-cost"
   @tag timeout: 600_000

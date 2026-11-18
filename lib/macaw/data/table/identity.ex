@@ -10,21 +10,23 @@ defmodule Macaw.Data.Table.Identity do
   # value's; several fields' is the list of their values' keys in the fields' order. A row
   # missing a value for one has no key (`nil`), and is found by a scan.
   #
-  # The index is `%{key => [chunk id]}`, one entry per row: a chunk's id each time the
-  # chunk holds a row of that identity. It is built once from a table's identity columns,
-  # read where they lie, and kept in step with every change to the table. Only a table
+  # The index is each key to its chunk ids, one entry per row: a chunk's id each time the
+  # chunk holds a row of that identity, held packed off the heap (`Identity.Index`,
+  # macaw_data#373). It is built from a table's identity columns, read where they lie, the
+  # first time a holding needs it, and kept in step with every change to the table. Only a table
   # whose chunks keep their ids across a change is indexed: one with a source's origin
   # laid by row count (spec/01 §1.1.1). One laid in event time finds a retraction's chunk
   # by its slot instead, and a table of no origin names its chunks by their digests.
 
   alias Macaw.Data.Table
   alias Macaw.Data.Table.{Bitmap, Chunk, Column}
+  alias Macaw.Data.Table.Identity.Index
 
   @typedoc "An identity's key: a value's, or several values' in the fields' order."
   @type key :: term()
 
-  @typedoc "Each identity's key to the chunk ids holding a row of it, one per row."
-  @type index :: %{key() => [term()]}
+  @typedoc "Each identity's key to the chunk ids holding a row of it, one per row, packed."
+  @type index :: Index.t()
 
   @s64_min -0x8000000000000000
   @s64_max 0x7FFFFFFFFFFFFFFF
@@ -64,9 +66,19 @@ defmodule Macaw.Data.Table.Identity do
   # chunk is read from the identity columns where they lie (`fold/6`).
   @spec build(Table.t(), [term()]) :: index()
   def build(table, fields) do
-    Enum.reduce(Table.chunks(table), %{}, fn {chunk, first, count}, index ->
-      add(index, chunk, fields, first, count)
+    table
+    |> Table.chunks()
+    |> Enum.flat_map(fn {chunk, first, count} ->
+      id = Chunk.id(chunk)
+
+      chunk
+      |> fold(fields, first, count, [], fn
+        nil, pairs -> pairs
+        key, pairs -> [{key, id} | pairs]
+      end)
+      |> :lists.reverse()
     end)
+    |> Index.pack()
   end
 
   @doc false
@@ -93,30 +105,29 @@ defmodule Macaw.Data.Table.Identity do
   # One row of `key` held in the chunk `id`; a row with no key is not indexed.
   @spec put(index(), key() | nil, term()) :: index()
   def put(index, nil, _id), do: index
-  def put(index, key, id), do: Map.update(index, key, [id], &[id | &1])
+  def put(index, key, id), do: Index.put(index, key, id)
 
   @doc false
   # One row of `key` no longer held in the chunk `id`.
   @spec delete(index(), key() | nil, term()) :: index()
   def delete(index, nil, _id), do: index
-
-  def delete(index, key, id) do
-    case Map.fetch(index, key) do
-      {:ok, [^id]} -> Map.delete(index, key)
-      {:ok, ids} -> Map.put(index, key, List.delete(ids, id))
-      :error -> index
-    end
-  end
+  def delete(index, key, id), do: Index.delete(index, key, id)
 
   @doc false
   # The chunk ids holding a row of `key`, each once.
   @spec chunks(index(), key()) :: [term()]
   def chunks(index, key) do
-    case Map.get(index, key, []) do
+    case Index.ids(index, key) do
       [_one] = ids -> ids
       ids -> Enum.uniq(ids)
     end
   end
+
+  @doc false
+  # Every `{key, chunk id}` the index holds, one a row, sorted: two indexes of the same rows
+  # hold the same, however their changes were packed.
+  @spec pairs(index()) :: [{key(), term()}]
+  def pairs(index), do: index |> Index.pairs() |> Enum.sort()
 
   # -- reading a chunk's identity -------------------------------------------------------------
 

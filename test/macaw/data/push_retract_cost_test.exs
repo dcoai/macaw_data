@@ -36,7 +36,9 @@ defmodule Macaw.Data.PushRetractCostTest do
 
   defp describe(_name), do: {:error, :pushed}
 
-  # A board of `n` items held, and an increment moving item `id` received, not drained.
+  # A board of `n` items held, one item already moved, and an increment moving item `id`
+  # received, not drained. The first drain that retracts builds the holding's index, once
+  # (macaw_data#373), so the one counted is a later one.
   defp board(n, id) do
     ids = Enum.to_list(0..(n - 1))
 
@@ -56,19 +58,19 @@ defmodule Macaw.Data.PushRetractCostTest do
     push = Push.new!(:board, ref, limit: 1_000_000)
     {:ok, push} = Push.receive(push, Push.schema_message(ref, @schema))
     push = push |> Push.snapshot(snapshot) |> Push.drain(&describe/1)
+    {:ok, push} = Push.receive(push, Push.increment_message(ref, 2, moved(0)))
+    push = Push.drain(push, &describe/1)
+    {:ok, push} = Push.receive(push, Push.increment_message(ref, 3, moved(id)))
+    push
+  end
 
-    increment =
+  defp moved(id),
+    do:
       Delivery.new!([%{"id" => id, "x" => rem(id, 50), "y" => div(id, 50), "v" => 7}],
         types: @types,
         schema: Schema.version(@schema),
         retracted: [%{"id" => id}]
       )
-
-    {:ok, push} =
-      Push.receive(push, Push.increment_message(ref, Push.position(push) + 1, increment))
-
-    push
-  end
 
   defp drain_work(push) do
     {work, drained} =

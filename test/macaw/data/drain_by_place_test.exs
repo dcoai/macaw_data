@@ -61,7 +61,7 @@ defmodule Macaw.Data.DrainByPlaceTest do
     end
   end
 
-  defp sorted(index), do: Map.new(index, fn {key, ids} -> {key, Enum.sort(ids)} end)
+  defp sorted(index), do: Macaw.Data.Table.Identity.pairs(index)
 
   @tag verifies: "drain-by-place"
   property "a drain over many chunks in slots builds every chunk as the reference does" do

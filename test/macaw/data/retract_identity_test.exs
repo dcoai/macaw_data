@@ -131,7 +131,7 @@ defmodule Macaw.Data.RetractIdentityTest do
   defp whole(table),
     do: for({chunk, 0, n} <- Table.chunks(table), n == Chunk.size(chunk), do: chunk)
 
-  defp sorted(index), do: Map.new(index, fn {key, ids} -> {key, Enum.sort(ids)} end)
+  defp sorted(index), do: Macaw.Data.Table.Identity.pairs(index)
 
   @tag verifies: "retract-identity"
   property "a retraction of every identity form withdraws the rows the reference does, every chunk byte for byte" do

@@ -247,7 +247,7 @@ defmodule Macaw.Data.PushIdentityTest do
   defp built(%Push{index: {fields, _index}} = push),
     do: {fields, sorted(Identity.build(Push.held(push).rows, fields))}
 
-  defp sorted(index), do: Map.new(index, fn {key, ids} -> {key, Enum.sort(ids)} end)
+  defp sorted(index), do: Macaw.Data.Table.Identity.pairs(index)
 
   defp run(%{kind: kind, held: held, steps: steps} = c) do
     {push, ref, schema} = start(c)

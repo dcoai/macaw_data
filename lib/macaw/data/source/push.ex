@@ -465,7 +465,7 @@ defmodule Macaw.Data.Source.Push do
                 waiting: waiting,
                 refetch: nil,
                 trimmed: nil,
-                index: index(held.rows, schema)
+                index: nil
             }
 
             advance(applied(push), describe)
@@ -602,7 +602,7 @@ defmodule Macaw.Data.Source.Push do
     {claim, push} = claim(push, delivery)
     {delivery, push} = before_trimmed(push, delivery)
     {change, before, after_} = Changes.validate(delivery, rows, schema, bound: bound)
-    {fields, index} = indexed(push, held, old, schema)
+    {fields, index} = indexed(push, held, old, schema, change)
 
     {table, faults, unheld, index} =
       Table.apply_indexed(
@@ -665,10 +665,12 @@ defmodule Macaw.Data.Source.Push do
   # -- the identity index (spec/01 §4.2, macaw_data#324) -----------------------------------
 
   # The index of a held table's rows by identity (`Macaw.Data.Table.Identity`), with the
-  # identity fields it is under: built once, from the identity columns where they lie, for
-  # a schema declaring an identity and a table laid by row count, whose chunks keep their
+  # identity fields it is under: built from the identity columns where they lie, for a
+  # schema declaring an identity and a table laid by row count, whose chunks keep their
   # ids. A table laid in event time finds a retraction's chunk by its slot, and one under
-  # no identity has none to look up: `nil`.
+  # no identity has none to look up: `nil`. It is built the first time a drain retracts
+  # (macaw_data#373), never when a holding starts, so a holding that only appends holds
+  # none, and once built it is packed off the heap (`Identity.Index`).
   defp index(table, schema) do
     case {Schema.identity(schema), Origin.windowed?(Table.origin(table))} do
       {[], _windowed} -> nil
@@ -680,14 +682,24 @@ defmodule Macaw.Data.Source.Push do
   # The index an increment is applied with, `{fields, index}`: the one kept, while it is
   # of the table held under the schema's identity; else built for `table` (a holding
   # started or held again under new fields), or none.
-  defp indexed(%{index: {fields, index}, held: %Delivery{rows: rows}}, _held, table, schema)
+  defp indexed(
+         %{index: {fields, index}, held: %Delivery{rows: rows}},
+         _held,
+         table,
+         schema,
+         change
+       )
        when rows === table do
     if fields == Schema.identity(schema),
       do: {fields, index},
-      else: unpacked(index(table, schema))
+      else: needed(table, schema, change)
   end
 
-  defp indexed(_push, _held, table, schema), do: unpacked(index(table, schema))
+  defp indexed(_push, _held, table, schema, change), do: needed(table, schema, change)
+
+  # None kept: one built only for a change that retracts a row, the lookup it is for.
+  defp needed(table, schema, %{retract: [_ | _]}), do: unpacked(index(table, schema))
+  defp needed(_table, _schema, _change), do: {[], nil}
 
   defp unpacked(nil), do: {[], nil}
   defp unpacked({fields, index}), do: {fields, index}
