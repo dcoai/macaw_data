@@ -637,7 +637,7 @@ defmodule Macaw.Data.Table.Chunk do
        do: column |> joined_runs(runs) |> present(kept_count(runs))
 
   defp kept({:binary, _, _, _} = column, runs, _type),
-    do: {:ok, column |> Column.gather(slots(runs)) |> Splice.packed_strings()}
+    do: {:ok, column |> Column.gather_runs(runs) |> Splice.packed_strings()}
 
   defp kept({:dictionary, _, _, _, {_, _}} = column, runs, _type),
     do: column |> Column.gather(slots(runs)) |> Splice.renumbered()
@@ -698,7 +698,7 @@ defmodule Macaw.Data.Table.Chunk do
   end
 
   defp kept({:text, _, _, _} = column, [{first, n}]), do: {:ok, Column.cut(column, first, n)}
-  defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather(column, slots(runs))}
+  defp kept({:text, _, _, _} = column, runs), do: {:ok, Column.gather_runs(column, runs)}
 
   defp kept({:dictionary, _, _, _, nil} = column, runs),
     do: column |> Column.gather(slots(runs)) |> Splice.renumbered()

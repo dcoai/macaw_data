@@ -1072,6 +1072,37 @@ defmodule Macaw.Data.Table.Column do
     {form, rebased, binary_part(data, from, to - from), Bitmap.slice(validity, first, n)}
   end
 
+  @doc false
+  # A text or binary column's values at the slots of `runs`, `{first, count}` each,
+  # ascending and apart, as `gather/2` of those slots gives them (macaw_data#382): each
+  # run's offsets moved in one pass, its data one part, its validity sliced, so a run
+  # costs its offsets, never a list of its slots.
+  @spec gather_runs(t(), [{non_neg_integer(), pos_integer()}]) :: t()
+  def gather_runs({form, offsets, data, validity}, runs) when form in [:text, :binary] do
+    {parts, ends, bits, _at} =
+      Enum.reduce(runs, {[], [], [], 0}, fn {first, n}, {parts, ends, bits, at} ->
+        <<from::signed-little-32>> = binary_part(offsets, first * 4, 4)
+        <<to::signed-little-32>> = binary_part(offsets, (first + n) * 4, 4)
+
+        # A run that lands where it lies, as the first run from slot 0 does, keeps its
+        # offsets as they are.
+        moved =
+          if at == from,
+            do: binary_part(offsets, first * 4 + 4, n * 4),
+            else:
+              for(<<o::signed-little-32 <- binary_part(offsets, first * 4 + 4, n * 4)>>,
+                into: <<>>,
+                do: <<at + o - from::little-32>>
+              )
+
+        {[binary_part(data, from, to - from) | parts], [moved | ends],
+         [{Bitmap.slice(validity, first, n), n} | bits], at + to - from}
+      end)
+
+    {form, IO.iodata_to_binary([<<0::32>> | Enum.reverse(ends)]),
+     IO.iodata_to_binary(Enum.reverse(parts)), Bitmap.concat(Enum.reverse(bits))}
+  end
+
   # -- concatenating ----------------------------------------------------------------------
 
   @doc false
