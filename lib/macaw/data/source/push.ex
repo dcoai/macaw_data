@@ -626,14 +626,20 @@ defmodule Macaw.Data.Source.Push do
     end
   end
 
+  # The runs are read back from the last, each where it starts found from the table's size
+  # (macaw_data#407), so the chunks before the last runs holding a value are not walked.
   defp sorted_ends(table, name, type, :latest) do
-    {runs, _end} =
-      Enum.map_reduce(Table.chunks(table), 0, fn {_c, _f, count}, at ->
-        {{at, count}, at + count}
-      end)
+    views = table |> Table.chunks() |> List.to_tuple()
 
-    runs
-    |> Enum.reverse()
+    {tuple_size(views) - 1, Table.size(table)}
+    |> Stream.unfold(fn
+      {-1, _to} ->
+        nil
+
+      {k, to} ->
+        {_chunk, _first, count} = elem(views, k)
+        {{to - count, count}, {k - 1, to - count}}
+    end)
     |> Stream.map(fn {at, count} ->
       {at, count, Table.extent(Table.slice(table, at, count), name)}
     end)

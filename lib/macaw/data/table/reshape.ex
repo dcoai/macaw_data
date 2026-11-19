@@ -9,6 +9,7 @@ defmodule Macaw.Data.Table.Reshape do
 
   alias Macaw.Data.Table
   alias Macaw.Data.Table.{Build, Chunk, Column, Origin, Read, Rows}
+  alias Macaw.Data.Table.Apply.Laid
   alias Macaw.Data.Schema
 
   @rows Table.chunk_rows()
@@ -20,7 +21,48 @@ defmodule Macaw.Data.Table.Reshape do
       when is_integer(start) and start >= 0 and is_integer(count) and count >= 0 do
     first = min(start, size)
     n = min(count, size - first)
-    %Table{table | chunks: cut(table.chunks, first, n), size: n}
+
+    views =
+      cond do
+        n == 0 ->
+          []
+
+        first + n == size and first <= n ->
+          skipped(table.chunks, first)
+
+        first <= size - first - n ->
+          cut(table.chunks, first, n)
+
+        true ->
+          table.chunks
+          |> List.to_tuple()
+          |> then(&back(&1, tuple_size(&1) - 1, size, first, first + n, []))
+      end
+
+    %Table{table | chunks: views, size: n}
+  end
+
+  # A slice cut from the nearer end of the table (macaw_data#407), so a slice near its end
+  # walks only the views after its start: to the end, the views after the first `skip`
+  # rows, those wholly after it shared as they are; else read back from the last view, the
+  # views of rows [from, to), `top` the end of view `k`. Either is the views `cut/3` gives:
+  # a table holds no empty view (every one laid or cut drops them).
+  defp skipped([{_chunk, _first, n} | rest], skip) when skip >= n, do: skipped(rest, skip - n)
+  defp skipped([{chunk, first, n} | rest], skip), do: [{chunk, first + skip, n - skip} | rest]
+
+  defp back(views, k, top, from, to, acc) do
+    {chunk, first, n} = elem(views, k)
+    lo = top - n
+
+    cond do
+      lo >= to ->
+        back(views, k - 1, lo, from, to, acc)
+
+      true ->
+        start = max(lo, from)
+        acc = [{chunk, first + start - lo, min(top, to) - start} | acc]
+        if lo <= from, do: acc, else: back(views, k - 1, lo, from, to, acc)
+    end
   end
 
   # The views of `take` rows after the first `skip`.
@@ -142,9 +184,9 @@ defmodule Macaw.Data.Table.Reshape do
         change
       )
 
-    {chunks, written} = whole_written(table)
+    {chunks, written} = laid(table)
 
-    {chunks, next, faults, unheld, index, changes} =
+    {views, size, next, faults, unheld, index, changes} =
       Macaw.Data.Table.Apply.run(
         %{
           header: header(table),
@@ -156,7 +198,7 @@ defmodule Macaw.Data.Table.Reshape do
         Map.put(change, :index, index)
       )
 
-    applied = with_chunks(table, chunks, next)
+    applied = %Table{table | chunks: views, size: size, next: next}
 
     {%Table{applied | sorted: applied_sorted(table, applied, change, faults)}, faults, unheld,
      index, changes}
@@ -197,6 +239,32 @@ defmodule Macaw.Data.Table.Reshape do
   # a cut and a hash, never a repack of its rows; a chunk that can't be cut so (a delta, a
   # cold base, a form a cut repacks) is written from its rows.
   defp whole(table), do: table |> whole_written() |> elem(0)
+
+  # The table's chunks laid by place for a change (`Laid`, macaw_data#407), and those made
+  # whole. A source's table whose views are each a whole chunk with rows, as every change
+  # leaves them, is laid as it is, each view at its place: reading that costs a match a
+  # view, and nothing else of it is walked unless the change writes it. Any other table
+  # has its views made whole (`whole_written/1`), and the change visits every chunk when
+  # it finishes, as it did before: a table of no origin names its chunks by their digests,
+  # which two chunks may share, so no chunk is told from the others by its place alone.
+  defp laid(%Table{origin: origin, chunks: views, size: size} = table)
+       when origin != nil and is_integer(size) do
+    if whole?(views),
+      do: {Laid.new(List.to_tuple(views), size), %{}},
+      else: all_laid(table)
+  end
+
+  defp laid(table), do: all_laid(table)
+
+  defp all_laid(table) do
+    {chunks, written} = whole_written(table)
+    {Laid.of_chunks(chunks), written}
+  end
+
+  # Each view a whole chunk with rows.
+  defp whole?([]), do: true
+  defp whole?([{%Chunk{size: n}, 0, n} | views]) when is_integer(n) and n > 0, do: whole?(views)
+  defp whole?(_views), do: false
 
   # The chunks each whole, and those made whole (macaw_data#378), each id written with its
   # version before: a view's chunk's, and, for a table of no origin, whose chunk is named

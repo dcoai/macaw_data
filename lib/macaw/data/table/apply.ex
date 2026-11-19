@@ -9,18 +9,22 @@ defmodule Macaw.Data.Table.Apply do
 
   alias Macaw.Data.{Schema, Table}
   alias Macaw.Data.Table.{Bitmap, Chunk, Column, Delta, Identity, Origin}
+  alias Macaw.Data.Table.Apply.Laid
 
   @doc false
-  # `{chunks, next, faults, unheld, index, changes}`: the table's whole chunks after the
-  # change, the source position after its last row, the faults in order, the retractions a
-  # thinned holding lacks, the holding's identity index kept in step (`Table.Identity`),
+  # `{views, size, next, faults, unheld, index, changes}`: the table's views after the
+  # change, each a whole chunk left with rows, and the rows they hold (`nil` where a chunk's
+  # size is not known), the source position after its last row, the faults in order, the
+  # retractions a thinned holding lacks, the holding's identity index kept in step (`Table.Identity`),
   # `nil` for a table not indexed, and the chunks the change wrote (macaw_data#378):
   # `%{changed: [{id, version}], dropped: [id], before: [{id, version | :new}]}`, `before`
   # each id written with its version before the change. `change.index` is that index of the
   # chunks given, or `nil`; only a table laid by row count under a source's origin is
   # indexed. `written` is the chunks already written before the change, each id with its
-  # version before (`Reshape`'s views made whole).
-  def run(%{header: header, origin: origin, chunks: chunks, next: next} = table, change) do
+  # version before (`Reshape`'s views made whole). `chunks` is the table's whole chunks laid
+  # by place (`Laid`): a change finds the chunks it writes by their places and writes only
+  # them (macaw_data#407).
+  def run(%{header: header, origin: origin, chunks: %Laid{} = chunks, next: next} = table, change) do
     schema = change.schema
 
     ctx = %{
@@ -63,7 +67,8 @@ defmodule Macaw.Data.Table.Apply do
           gone: %{},
           deltas: %{},
           finders: %{},
-          places: nil
+          places: nil,
+          ctx: ctx
         }
 
         # Each chunk is written once (macaw_data#342): the rows the retractions withdraw
@@ -76,7 +81,8 @@ defmodule Macaw.Data.Table.Apply do
         state = insert(insert, state, Map.merge(ctx, %{packed: packed, pieces: pieces}))
         state = with_deltas(state)
         {chunks, changes} = finished(state)
-        {chunks, state.next, Enum.reverse(state.faults), state.unheld, state.index, changes}
+        {views, size} = Laid.views(chunks)
+        {views, size, state.next, Enum.reverse(state.faults), state.unheld, state.index, changes}
 
       {:error, faults} ->
         written = Map.get(table, :written, %{})
@@ -87,10 +93,12 @@ defmodule Macaw.Data.Table.Apply do
             touched: MapSet.new(),
             written: written,
             hashing: %{},
-            hashed: Map.get(change, :hashing, %{})
+            hashed: Map.get(change, :hashing, %{}),
+            ctx: ctx
           })
 
-        {chunks, next, [{:table, faults}], 0, Map.get(change, :index), changes}
+        {views, size} = Laid.views(chunks)
+        {views, size, next, [{:table, faults}], 0, Map.get(change, :index), changes}
     end
   end
 
@@ -103,22 +111,32 @@ defmodule Macaw.Data.Table.Apply do
   # the chunks the change wrote.
   # Every chunk compaction can take was written (`touched` is a subset of `written`), so
   # a chunk the change didn't write is passed over after one lookup, and a change that
-  # wrote nothing passes over none.
+  # wrote nothing passes over none. Where the places written are kept (a source's table,
+  # whose chunks' ids are its own, macaw_data#407), only they are visited: a chunk at any
+  # other place was not written, and holds no id written, so the lookup would pass it.
   defp finished(%{written: written} = state) when map_size(written) == 0,
     do: {state.chunks, %{changed: [], dropped: [], before: [], hashing: state.hashed}}
 
   defp finished(%{written: written} = state) do
+    places =
+      case Laid.written(state.chunks) do
+        :all -> every_place(state.chunks)
+        places -> if ordered_ids?(written, state.ctx), do: places, else: every_place(state.chunks)
+      end
+
     {chunks, {changed, seen}} =
-      Enum.map_reduce(state.chunks, {[], %{}}, fn chunk, {changed, seen} = acc ->
+      Enum.reduce(places, {state.chunks, {[], %{}}}, fn k, {chunks, {changed, seen} = acc} ->
+        chunk = Laid.chunk(chunks, k)
         id = Chunk.id(chunk)
 
         case written do
           %{^id => before} ->
-            chunk = compacted(chunk, state.touched)
-            {chunk, seen_written(chunk, id, before, changed, seen)}
+            compact = compacted(chunk, state.touched)
+            chunks = if compact === chunk, do: chunks, else: Laid.put(chunks, k, compact)
+            {chunks, seen_written(compact, id, before, changed, seen)}
 
           _unwritten ->
-            {chunk, acc}
+            {chunks, acc}
         end
       end)
 
@@ -132,6 +150,21 @@ defmodule Macaw.Data.Table.Apply do
        hashing: hashing(state)
      }}
   end
+
+  defp every_place(laid), do: 0..(Laid.count(laid) - 1)//1
+
+  # Whether every id written names a chunk no other holds: by row count each chunk's id is
+  # the row it starts at; in event time its slot, laid in one chunk where slots lie in
+  # their rows' order (`Origin.ordered_slot?/2`).
+  defp ordered_ids?(written, %{windowed?: true} = ctx),
+    do: Enum.all?(written, fn {id, _before} -> ordered_id?(id, ctx) end)
+
+  defp ordered_ids?(_written, _ctx), do: true
+
+  defp ordered_id?({_source, _resolution, slot}, ctx), do: ordered?(slot, ctx)
+  defp ordered_id?(_id, _ctx), do: false
+
+  defp ordered?(slot, ctx), do: Origin.ordered_slot?(ctx.origin, slot)
 
   # The digest contexts a holder keeps for the next change (macaw_data#377): those this
   # change carried on, and those it was given for chunks it didn't write, the rest no
@@ -306,7 +339,7 @@ defmodule Macaw.Data.Table.Apply do
   # matches each, as it did. Either way the rows matched are the same, in the same order.
   defp retract(retraction, state, ctx) do
     key = if ctx.identity != [], do: Identity.row_key(ctx.identity, retraction)
-    candidates = candidates(retraction, key, state, ctx)
+    {candidates, state} = candidates(retraction, key, state, ctx)
     state = finding(state, candidates, key, ctx)
 
     named =
@@ -338,54 +371,104 @@ defmodule Macaw.Data.Table.Apply do
 
   # The chunks a retraction can be held in, each with its place: the chunk of its slot in
   # event time; the chunks the index names for its identity; else every chunk.
-  # Each found by its place, never a walk of the chunks (macaw_data#366): the places of a
-  # slot's chunks, and of an id's, are read once a drain (`located/2`).
-  defp candidates(retraction, _key, %{places: places}, %{windowed?: true} = ctx) do
+  # Each found by its place, never a walk of the chunks (macaw_data#366): a slot's chunks
+  # by bisecting the places by slot (`slot_places/2`), an id's by bisecting them by the
+  # row its chunk starts at (`id_place/2`, macaw_data#407); every chunk, with its place,
+  # read once a drain, the first time a retraction needs them (`every/1`).
+  defp candidates(retraction, _key, state, %{windowed?: true} = ctx) do
     slot = Origin.slot_of(ctx.origin, ctx.time && Table.get(retraction, ctx.time))
-    for k <- Map.get(places.by_slot, slot_key(slot), []), do: {elem(places.chunks, k), k}
+
+    {places, state} =
+      if ordered?(slot, ctx),
+        do: found(state, {:slot, slot_key(slot)}, fn -> slot_places(state.chunks, slot) end),
+        else: by_slot(state, slot)
+
+    {for(k <- places, do: {Laid.chunk(state.chunks, k), k}), state}
   end
 
-  defp candidates(_retraction, key, %{places: places} = state, %{indexed?: true})
-       when key != nil do
-    case Identity.chunks(state.index, key) do
-      [] ->
-        []
+  defp candidates(_retraction, key, state, %{indexed?: true}) when key != nil do
+    {places, state} =
+      Enum.reduce(Identity.chunks(state.index, key), {[], state}, fn id, {places, state} ->
+        {found, state} = found(state, {:id, id}, fn -> id_place(state.chunks, id) end)
+        {found ++ places, state}
+      end)
 
-      [id] ->
-        for k <- Map.get(places.by_id, id, []), do: {elem(places.chunks, k), k}
+    {for(k <- Enum.sort(places), do: {Laid.chunk(state.chunks, k), k}), state}
+  end
 
-      ids ->
-        ids
-        |> Enum.flat_map(&Map.get(places.by_id, &1, []))
-        |> Enum.sort()
-        |> Enum.map(&{elem(places.chunks, &1), &1})
+  defp candidates(_retraction, _key, state, _ctx), do: every(state)
+
+  # The chunks as the retractions find them (macaw_data#366): by their places, which stand
+  # as they are until every retraction is matched (`withdrawn/2`); every chunk with its
+  # place is read once a drain, and only where a retraction must search them all.
+  defp located(state, _ctx), do: %{state | places: %{every: nil, by_slot: nil, found: %{}}}
+
+  # A slot's or an id's places, bisected once a drain, the first time a retraction names it.
+  defp found(state, key, places) do
+    case state.places.found do
+      %{^key => found} ->
+        {found, state}
+
+      _first ->
+        found = places.()
+        {found, put_in(state.places.found[key], found)}
     end
   end
 
-  defp candidates(_retraction, _key, state, _ctx), do: state.places.every
+  defp every(%{places: %{every: nil}} = state) do
+    every = Enum.with_index(Laid.chunks(state.chunks))
+    {every, put_in(state.places.every, every)}
+  end
 
-  # The chunks as the retractions find them, read once a drain (macaw_data#366): as a
-  # tuple, so chunk `k` is `elem/2`; each with its place, in order; the places of each
-  # slot's chunks and of each id's, ascending, as walking the chunks finds them. The chunks
-  # stand as they are until every retraction is matched (`withdrawn/2`), so these hold.
-  defp located(state, ctx) do
-    every = Enum.with_index(state.chunks)
+  defp every(state), do: {state.places.every, state}
+
+  # The places of a slot's chunks where slots may lie out of order about it: every chunk's
+  # slot read once a drain, the places of each, ascending, as walking the chunks finds them.
+  defp by_slot(%{places: %{by_slot: nil}} = state, slot) do
+    {every, state} = every(state)
 
     by =
-      fn key ->
-        every
-        |> Enum.reverse()
-        |> Enum.reduce(%{}, fn {chunk, k}, by -> Map.update(by, key.(chunk), [k], &[k | &1]) end)
-      end
+      every
+      |> Enum.reverse()
+      |> Enum.reduce(%{}, fn {chunk, k}, by ->
+        Map.update(by, slot_key(slot_of(chunk)), [k], &[k | &1])
+      end)
 
-    places = %{
-      chunks: List.to_tuple(state.chunks),
-      every: every,
-      by_slot: if(ctx.windowed?, do: by.(&slot_key(slot_of(&1))), else: %{}),
-      by_id: if(ctx.indexed?, do: by.(&Chunk.id/1), else: %{})
-    }
+    by_slot(put_in(state.places.by_slot, by), slot)
+  end
 
-    %{state | places: places}
+  defp by_slot(state, slot), do: {Map.get(state.places.by_slot, slot_key(slot), []), state}
+
+  # The places of the chunks of `slot`, ascending, as walking the chunks finds them: a
+  # source's table in event time lays its chunks in their slots' order (`Table.new/2`
+  # refuses rows out of order, and each new chunk is laid before the first of a later
+  # slot), so they are found by bisection, among the run of chunks whose slots start
+  # where it does (two slots may name one instant in two kinds of time).
+  defp slot_places(laid, slot) do
+    o = order(slot)
+    key = slot_key(slot)
+    n = Laid.count(laid)
+    from = Laid.first(laid, &(order(slot_of(&1)) >= o), 0, n)
+    slot_run(laid, from, n, o, key, [])
+  end
+
+  defp slot_run(laid, k, n, o, key, acc) when k < n do
+    slot = slot_of(Laid.chunk(laid, k))
+
+    cond do
+      order(slot) != o -> Enum.reverse(acc)
+      slot_key(slot) == key -> slot_run(laid, k + 1, n, o, key, [k | acc])
+      true -> slot_run(laid, k + 1, n, o, key, acc)
+    end
+  end
+
+  defp slot_run(_laid, _k, _n, _o, _key, acc), do: Enum.reverse(acc)
+
+  # The place of the chunk `id` names in a source's table by row count, `[]` for none: its
+  # chunks' ids are `{source, resolution, row}`, each the row it starts at, ascending.
+  defp id_place(laid, {_source, _resolution, row} = id) do
+    k = Laid.first(laid, &(elem(Chunk.id(&1), 2) >= row), 0, Laid.count(laid))
+    if k < Laid.count(laid) and Chunk.id(Laid.chunk(laid, k)) === id, do: [k], else: []
   end
 
   # A chunk's rows that may match, each with its index in the chunk as read: those holding
@@ -442,7 +525,7 @@ defmodule Macaw.Data.Table.Apply do
   defp same(_retraction, nil, _candidates, state, _ctx), do: {[], state}
 
   defp same(_retraction, key, candidates, state, ctx) do
-    chunks = if ctx.windowed?, do: state.places.every, else: candidates
+    {chunks, state} = if ctx.windowed?, do: every(state), else: {candidates, state}
     state = finding(state, chunks, key, ctx)
     {for({chunk, k} <- chunks, {row, _i} <- held(chunk, k, key, state, ctx), do: row), state}
   end
@@ -450,7 +533,7 @@ defmodule Macaw.Data.Table.Apply do
   # One held row withdrawn, row `i` of chunk `k` as read, kept among the chunk's rows gone
   # until every retraction is matched (`withdrawn/2`). The index forgets it.
   defp delete(state, k, i, row, ctx) do
-    state = unindex(state, row, elem(state.places.chunks, k), ctx)
+    state = unindex(state, row, Laid.chunk(state.chunks, k), ctx)
     %{state | gone: Map.update(state.gone, k, MapSet.new([i]), &MapSet.put(&1, i))}
   end
 
@@ -463,34 +546,37 @@ defmodule Macaw.Data.Table.Apply do
   defp withdrawn(%{gone: gone} = state, _ctx) when map_size(gone) == 0,
     do: %{state | finders: %{}, places: nil}
 
+  # Only the chunks rows are withdrawn from are visited, by their places (macaw_data#407):
+  # each written where it lies, and those left with no chunk dropped once, the places
+  # after them, and their deltas, moving down.
   defp withdrawn(state, ctx) do
-    chunks =
-      state.chunks
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {chunk, k} ->
-        case state.gone do
-          %{^k => gone} -> [{:gone, chunk, Enum.sort(gone)}]
-          _held -> [{:held, chunk}]
-        end
+    {state, dropped} =
+      state.gone
+      |> Enum.sort()
+      |> Enum.reduce({%{state | gone: %{}, finders: %{}, places: nil}, []}, fn {k, gone},
+                                                                               {state, dropped} ->
+        chunk = Laid.chunk(state.chunks, k)
+        gone = Enum.sort(gone)
+
+        if settled?(chunk, ctx),
+          do: {deleted(state, k, chunk, gone, ctx), dropped},
+          else: cut(state, k, chunk, gone, dropped, ctx)
       end)
 
-    # `n`: how many chunks are laid so far, the place of the next.
-    {state, _n} =
-      Enum.reduce(chunks, {%{state | chunks: [], gone: %{}, finders: %{}, places: nil}, 0}, fn
-        {:held, chunk}, {state, n} ->
-          {%{state | chunks: [chunk | state.chunks]}, n + 1}
+    dropped_at(state, Enum.reverse(dropped))
+  end
 
-        {:gone, chunk, gone}, {state, n} ->
-          if settled?(chunk, ctx),
-            do: {deleted(state, n, chunk, gone, ctx), n + 1},
-            else: cut(state, n, chunk, gone, ctx)
-      end)
+  # The chunks at the places `gone`, ascending, dropped, and the deltas of those after them
+  # moved down with them.
+  defp dropped_at(state, []), do: state
 
-    %{state | chunks: Enum.reverse(state.chunks)}
+  defp dropped_at(state, gone) do
+    {chunks, left} = Laid.drop(state.chunks, gone)
+    %{state | chunks: chunks, deltas: Map.new(state.deltas, fn {k, d} -> {left.(k), d} end)}
   end
 
   # A settled chunk's rows `gone` (indexes as read) in its delta: a base row among the
-  # deleted, a side row out of the side chunk. The chunk is laid at `k`.
+  # deleted, a side row out of the side chunk. The chunk stays at `k`.
   defp deleted(state, k, chunk, gone, ctx) do
     delta = delta(state, k, chunk, ctx)
     refs = Enum.map(gone, &Chunk.ref(chunk, &1))
@@ -503,26 +589,29 @@ defmodule Macaw.Data.Table.Apply do
         else: for({row, j} <- Enum.with_index(delta.side), j not in sides, do: row)
 
     delta = %{delta | deleted: Enum.into(bases, delta.deleted), side: side}
-    state = %{state | chunks: [chunk | state.chunks]}
     put_delta(state, k, chunk, delta)
   end
 
   # An open chunk without its rows `gone`: cut where its columns lie, else its other rows
-  # packed again; no chunk when none is left. With how many chunks are then laid. Late
-  # rows it holds as side rows are merged into its base first, which reads as it does.
-  defp cut(state, n, chunk, gone, ctx) do
+  # packed again, written at its place `k`; no chunk when none is left, its place among
+  # those `dropped`. Late rows it holds as side rows are merged into its base first, which
+  # reads as it does.
+  defp cut(state, k, chunk, gone, dropped, ctx) do
     state = wrote(state, chunk)
     chunk = Chunk.compact(chunk)
 
     case Chunk.without_rows(chunk, gone) do
       {:ok, cut} ->
-        {%{state | chunks: [cut | state.chunks]}, n + 1}
+        {%{state | chunks: Laid.put(state.chunks, k, cut)}, dropped}
 
       :repack ->
         refs = MapSet.new(gone, &Chunk.ref(chunk, &1))
         rows = for {row, r} <- Chunk.read(chunk), r not in refs, do: row
-        written = rewritten(chunk, rows, ctx)
-        {%{state | chunks: Enum.reverse(written, state.chunks)}, n + length(written)}
+
+        case rewritten(chunk, rows, ctx) do
+          [written] -> {%{state | chunks: Laid.put(state.chunks, k, written)}, dropped}
+          [] -> {state, [k | dropped]}
+        end
     end
   end
 
@@ -549,7 +638,11 @@ defmodule Macaw.Data.Table.Apply do
   defp with_deltas(%{deltas: deltas} = state) when map_size(deltas) == 0, do: state
 
   defp with_deltas(state) do
-    chunks = state.chunks |> Enum.with_index() |> Enum.map(fn {c, k} -> as_read(state, k, c) end)
+    chunks =
+      Enum.reduce(state.deltas, state.chunks, fn {k, delta}, chunks ->
+        Laid.put(chunks, k, Chunk.with_delta(Laid.chunk(chunks, k), delta))
+      end)
+
     %{state | chunks: chunks, deltas: %{}}
   end
 
@@ -614,30 +707,28 @@ defmodule Macaw.Data.Table.Apply do
       schema: ctx.schema
     }
 
-    # Each chunk with its place `k`; `deltas` the composed deltas by the places the chunks
-    # are laid at now, `n` the place of the next.
-    {chunks, _n, touched, index, deltas, written} =
-      state.chunks
-      |> Enum.with_index()
-      |> Enum.reduce({[], 0, state.touched, state.index, %{}, state.written}, fn {chunk, k},
-                                                                                 acc ->
-        {chunks, n, touched, index, deltas, written} = acc
+    # Each chunk the range can reach, by its place `k` (macaw_data#407): written where it
+    # lies, and those it replaces outright or leaves with no rows dropped once, the places
+    # after them, and their deltas, moving down.
+    {state, dropped} =
+      Enum.reduce(reached(state.chunks, r, ctx), {state, []}, fn k, {state, dropped} ->
+        chunk = Laid.chunk(state.chunks, k)
 
         cond do
           not reaches?(chunk, r, ctx) ->
-            deltas =
-              case Map.fetch(state.deltas, k) do
-                {:ok, delta} -> Map.put(deltas, n, delta)
-                :error -> deltas
-              end
-
-            {[chunk | chunks], n + 1, touched, index, deltas, written}
+            {state, dropped}
 
           # Replaced outright: its slot holds exactly the replacement's rows, inserted next.
           # Its rows are read as its delta so far leaves them, to forget them.
           whole?(chunk, r, ctx) ->
-            index = unindexed(index, as_read(state, k, chunk), ctx)
-            {chunks, n, touched, index, deltas, wrote_into(written, chunk)}
+            index = unindexed(state.index, as_read(state, k, chunk), ctx)
+
+            {%{
+               state
+               | index: index,
+                 written: wrote_into(state.written, chunk),
+                 deltas: Map.delete(state.deltas, k)
+             }, [k | dropped]}
 
           settled?(chunk, ctx) ->
             # The predicate reads the base on read; the side chunk, in memory and inserted
@@ -646,25 +737,76 @@ defmodule Macaw.Data.Table.Apply do
             delta = delta(state, k, chunk, ctx)
             side = Enum.reject(delta.side, &Delta.matches?(&1, predicate, ctx.time))
             predicates = delta.predicates ++ [predicate]
-            deltas = Map.put(deltas, n, %{delta | predicates: predicates, side: side})
-            touched = MapSet.put(touched, Chunk.id(chunk))
-            {[chunk | chunks], n + 1, touched, index, deltas, wrote_into(written, chunk)}
+            {put_delta(state, k, chunk, %{delta | predicates: predicates, side: side}), dropped}
 
           true ->
-            {laid, index} = range_cut(chunk, predicate, index, ctx)
-            written = if laid == [chunk], do: written, else: wrote_into(written, chunk)
-            {Enum.reverse(laid, chunks), n + length(laid), touched, index, deltas, written}
+            {laid, index} = range_cut(chunk, predicate, state.index, ctx)
+            state = %{state | index: index}
+
+            case laid do
+              [same] when same == chunk ->
+                {state, dropped}
+
+              [cut] ->
+                state = %{state | written: wrote_into(state.written, chunk)}
+                {%{state | chunks: Laid.put(state.chunks, k, cut)}, dropped}
+
+              [] ->
+                {%{state | written: wrote_into(state.written, chunk)}, [k | dropped]}
+            end
         end
       end)
 
-    %{
-      state
-      | chunks: Enum.reverse(chunks),
-        touched: touched,
-        index: index,
-        deltas: deltas,
-        written: written
-    }
+    dropped_at(state, Enum.reverse(dropped))
+  end
+
+  # The places of the chunks a range can reach, ascending: in event time those whose slot's
+  # span meets it, found by bisection, a source's table in event time laying its chunks in
+  # their slots' order (`slot_places/2`), and the chunks of no slot, last, where the range
+  # is unbounded; every place otherwise.
+  defp reached(laid, %{from: from, to: to}, %{windowed?: true} = ctx)
+       when from != nil or to != nil do
+    if bound?(from, ctx) and bound?(to, ctx),
+      do: bisected(laid, from, to, ctx),
+      else: every_place(laid)
+  end
+
+  defp reached(laid, _range, _ctx), do: every_place(laid)
+
+  # A range's end about which the slots lie in order (`Origin.ordered_slot?/2`).
+  defp bound?(nil, _ctx), do: true
+  defp bound?(value, ctx), do: ordered?(Origin.slot_of(ctx.origin, value), ctx)
+
+  defp bisected(laid, from, to, ctx) do
+    n = Laid.count(laid)
+
+    lo =
+      Laid.first(
+        laid,
+        fn chunk ->
+          case slot_of(chunk) do
+            nil -> true
+            slot -> from == nil or pos(from) < elem(span(slot, ctx), 1)
+          end
+        end,
+        0,
+        n
+      )
+
+    hi =
+      Laid.first(
+        laid,
+        fn chunk ->
+          case slot_of(chunk) do
+            nil -> true
+            slot -> to != nil and not (elem(span(slot, ctx), 0) < pos(to))
+          end
+        end,
+        lo,
+        n
+      )
+
+    lo..(hi - 1)//1
   end
 
   # An open chunk without the rows a range takes out, and the index without them
@@ -785,7 +927,7 @@ defmodule Macaw.Data.Table.Apply do
   # ones. With a window field, the rows stay in its order: a row before the last held is
   # placed in the chunk that spans it, which is written again.
   defp insert(rows, state, %{time: time} = ctx) when time != nil do
-    last = last_key(state.chunks, ctx)
+    last = last_key(Laid.last(state.chunks), ctx)
     {late, in_order} = Enum.split_with(ordered(rows, ctx), &(key(&1, ctx) < last))
     state = placed(late, state, ctx)
     append(in_order, state, rows, ctx)
@@ -853,23 +995,20 @@ defmodule Macaw.Data.Table.Apply do
 
   # One slot's rows by walking the chunks for its slot, as before macaw_data#366.
   defp walked({slot, keyed}, state, rows, ctx) do
-    case Enum.find_index(state.chunks, &(slot_of(&1) == slot)) do
+    chunks = Laid.chunks(state.chunks)
+
+    case Enum.find_index(chunks, &(slot_of(&1) == slot)) do
       nil ->
         chunk = new_chunk(slot, keyed, rows, ctx)
-
-        at =
-          Enum.find_index(state.chunks, &(order(slot_of(&1)) > order(slot))) ||
-            length(state.chunks)
+        at = Enum.find_index(chunks, &(order(slot_of(&1)) > order(slot))) || length(chunks)
 
         # The deltas of the chunks after it move up a place with them.
-        deltas = Map.new(state.deltas, fn {k, d} -> {if(k >= at, do: k + 1, else: k), d} end)
-
-        laid_new(%{state | chunks: List.insert_at(state.chunks, at, chunk), deltas: deltas}, [
-          chunk
-        ])
+        {laid, moved} = Laid.insert(state.chunks, [{at, chunk}])
+        deltas = Map.new(state.deltas, fn {k, d} -> {moved.(k), d} end)
+        laid_new(%{state | chunks: laid, deltas: deltas}, [chunk])
 
       k ->
-        chunk = Enum.at(state.chunks, k)
+        chunk = Laid.chunk(state.chunks, k)
 
         if settled?(chunk, ctx) do
           group = Enum.map(keyed, &elem(&1, 1))
@@ -881,7 +1020,7 @@ defmodule Macaw.Data.Table.Apply do
           {chunk_now, contexts} = written(chunk, keyed, group, rows, ctx)
 
           hashed(
-            %{wrote(state, chunk) | chunks: List.replace_at(state.chunks, k, chunk_now)},
+            %{wrote(state, chunk) | chunks: Laid.put(state.chunks, k, chunk_now)},
             chunk_now,
             contexts
           )
@@ -890,27 +1029,22 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   # Each slot's rows into the chunk of its slot, found by its place, or a new chunk
-  # (macaw_data#366): the chunks' places by slot are read once, each written chunk laid
-  # once, and the new chunks laid in one pass, each before the first chunk of a later
-  # slot, as inserting them one at a time in slot order does, the deltas of the chunks
-  # after each moving up a place with them.
+  # (macaw_data#366): the first chunk of each slot found by bisecting the places by slot
+  # (`slot_places/2`, macaw_data#407), each written chunk laid once at its place, and the
+  # new chunks laid in one pass, each before the first chunk of a later slot, as inserting
+  # them one at a time in slot order does, the deltas of the chunks after each moving up
+  # a place with them. The places are the chunks' before any new one is laid.
   defp slotted(groups, state, rows, ctx) do
-    chunks = List.to_tuple(state.chunks)
-
-    firsts =
-      state.chunks
-      |> Enum.with_index()
-      |> Enum.reverse()
-      |> Map.new(fn {chunk, k} -> {slot_key(slot_of(chunk)), k} end)
+    first = first_place(state.chunks, groups, ctx)
 
     {state, written, new} =
       Enum.reduce(groups, {state, %{}, []}, fn {slot, keyed}, {state, written, new} ->
-        case Map.fetch(firsts, slot_key(slot)) do
-          :error ->
+        case first.(slot) do
+          nil ->
             {state, written, [new_chunk(slot, keyed, rows, ctx) | new]}
 
-          {:ok, k} ->
-            chunk = elem(chunks, k)
+          k ->
+            chunk = Laid.chunk(state.chunks, k)
 
             if settled?(chunk, ctx) do
               # A side chunk holds its rows in the order they came; reading sorts them. The
@@ -931,6 +1065,29 @@ defmodule Macaw.Data.Table.Apply do
     state |> rewritten_at(written) |> laid(new) |> laid_new(new)
   end
 
+  # The place of the first chunk of a slot, `nil` for none: by bisection where every slot
+  # the groups name lies in order (`slot_places/2`); else every chunk's slot read once, as
+  # before macaw_data#407.
+  defp first_place(laid, groups, ctx) do
+    if Enum.all?(groups, fn {slot, _keyed} -> ordered?(slot, ctx) end) do
+      fn slot ->
+        case slot_places(laid, slot) do
+          [k | _] -> k
+          [] -> nil
+        end
+      end
+    else
+      firsts =
+        laid
+        |> Laid.chunks()
+        |> Enum.with_index()
+        |> Enum.reverse()
+        |> Map.new(fn {chunk, k} -> {slot_key(slot_of(chunk)), k} end)
+
+      &Map.get(firsts, slot_key(&1))
+    end
+  end
+
   defp new_chunk(slot, keyed, rows, ctx) do
     id = {ctx.origin.source, ctx.origin.resolution, slot}
     {_keyed, group} = sorted(keyed)
@@ -946,37 +1103,44 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   # New chunks, in slot order, each laid before the first held chunk of a later slot, else
-  # last: the first place whose running greatest slot order is after the new chunk's,
-  # found by bisection. A held chunk's place moves up by the new chunks laid before it.
+  # last: found by bisection, the chunks lying in their slots' order (`slot_places/2`), and
+  # each laid by its place (`Laid.insert/2`, macaw_data#407). A held chunk's place, and
+  # its delta's, moves up by the new chunks laid before it.
   defp laid(state, []), do: state
 
   defp laid(state, new) do
+    n = Laid.count(state.chunks)
+    ordered? = Enum.all?(new, &ordered?(slot_of(&1), state.ctx))
+    greatest = if ordered?, do: nil, else: greatest(state.chunks)
+
+    at =
+      Enum.map(new, fn chunk ->
+        o = order(slot_of(chunk))
+
+        place =
+          if ordered?,
+            do: Laid.first(state.chunks, &(order(slot_of(&1)) > o), 0, n),
+            else: first_after(greatest, o, 0, n)
+
+        {place, chunk}
+      end)
+
+    {chunks, moved} = Laid.insert(state.chunks, at)
+    %{state | chunks: chunks, deltas: Map.new(state.deltas, fn {k, d} -> {moved.(k), d} end)}
+  end
+
+  # Where slots may lie out of order: each place's running greatest slot order, read once.
+  defp greatest(laid) do
     {greatest, _top} =
-      Enum.map_reduce(state.chunks, nil, fn chunk, top ->
+      laid
+      |> Laid.chunks()
+      |> Enum.map_reduce(nil, fn chunk, top ->
         o = order(slot_of(chunk))
         top = if top == nil or o > top, do: o, else: top
         {top, top}
       end)
 
-    greatest = List.to_tuple(greatest)
-    n = tuple_size(greatest)
-
-    at =
-      Enum.map(new, fn chunk -> {first_after(greatest, order(slot_of(chunk)), 0, n), chunk} end)
-
-    before = Enum.group_by(at, &elem(&1, 0), &elem(&1, 1))
-
-    chunks =
-      state.chunks
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {chunk, k} -> Map.get(before, k, []) ++ [chunk] end)
-      |> Kernel.++(Map.get(before, n, []))
-
-    # The places new chunks go are ascending, so how many go at or before `k` is found by
-    # bisection too.
-    places = at |> Enum.map(&elem(&1, 0)) |> List.to_tuple()
-    moved = fn k -> k + first_after(places, k, 0, tuple_size(places)) end
-    %{state | chunks: chunks, deltas: Map.new(state.deltas, fn {k, d} -> {moved.(k), d} end)}
+    List.to_tuple(greatest)
   end
 
   # The first place whose running greatest order is after `o`, `n` when none is.
@@ -1045,50 +1209,62 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   defp sides(late, state, ctx) do
-    lasts = state.chunks |> Enum.map(&last_key([&1], ctx)) |> List.to_tuple()
-
-    last = tuple_size(lasts) - 1
-    targets = Enum.map(late, fn row -> {target(lasts, key(row, ctx), 0, last), row} end)
-    chunks = List.to_tuple(state.chunks)
+    held = state.chunks
+    last_at = lasts(held, length(late), ctx)
+    last = Laid.count(held) - 1
+    targets = Enum.map(late, fn row -> {target(last_at, key(row, ctx), 0, last), row} end)
 
     written =
       targets
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Map.new(fn {k, rows} -> {k, late_rows(elem(chunks, k), rows, ctx)} end)
+      |> Map.new(fn {k, rows} -> {k, late_rows(Laid.chunk(held, k), rows, ctx)} end)
 
-    state = Enum.reduce(Map.keys(written), state, &wrote(&2, elem(chunks, &1)))
+    state = Enum.reduce(Map.keys(written), state, &wrote(&2, Laid.chunk(held, &1)))
     state = rewritten_at(state, written)
     touched = Enum.reduce(written, state.touched, fn {_k, c}, t -> MapSet.put(t, Chunk.id(c)) end)
-    chunks = List.to_tuple(state.chunks)
 
     Enum.reduce(targets, %{state | touched: touched}, fn {k, row}, state ->
-      index(state, row, Chunk.id(elem(chunks, k)), ctx)
+      index(state, row, Chunk.id(Laid.chunk(state.chunks, k)), ctx)
     end)
   end
+
+  # Each chunk's last key by its place, as the late rows' bisections ask for it
+  # (macaw_data#407): every chunk's read once where the bisections would read as many
+  # (`rows` of them, each about log2 of the chunks), else each read where a bisection
+  # reads it, so a few late rows into many chunks read a few chunks' keys.
+  defp lasts(laid, rows, ctx) do
+    n = Laid.count(laid)
+
+    if rows * steps(n) >= n do
+      lasts = laid |> Laid.chunks() |> Enum.map(&last_key(&1, ctx)) |> List.to_tuple()
+      &elem(lasts, &1)
+    else
+      &last_key(Laid.chunk(laid, &1), ctx)
+    end
+  end
+
+  # How many steps a bisection of `n` places takes at most.
+  defp steps(0), do: 0
+  defp steps(n), do: 1 + steps(div(n, 2))
 
   # The first chunk whose last key is after `key`, found by bisecting the last keys, which
   # ascend in a table in its window field's order (macaw_data#366); a late row is before
   # the last chunk's last key, so there is one.
-  defp target(_lasts, _key, lo, lo), do: lo
+  defp target(_last_at, _key, lo, lo), do: lo
 
-  defp target(lasts, key, lo, hi) do
+  defp target(last_at, key, lo, hi) do
     mid = div(lo + hi, 2)
 
-    if elem(lasts, mid) > key,
-      do: target(lasts, key, lo, mid),
-      else: target(lasts, key, mid + 1, hi)
+    if last_at.(mid) > key,
+      do: target(last_at, key, lo, mid),
+      else: target(last_at, key, mid + 1, hi)
   end
 
   # The chunks with those at the places `written` names replaced, laid once.
   defp rewritten_at(state, written) when map_size(written) == 0, do: state
 
   defp rewritten_at(state, written) do
-    chunks =
-      state.chunks
-      |> Enum.with_index()
-      |> Enum.map(fn {chunk, k} -> Map.get(written, k, chunk) end)
-
-    %{state | chunks: chunks}
+    %{state | chunks: Enum.reduce(written, state.chunks, fn {k, c}, l -> Laid.put(l, k, c) end)}
   end
 
   # A chunk with its late `rows`, in the window field's order: placed as side rows where
@@ -1133,8 +1309,8 @@ defmodule Macaw.Data.Table.Apply do
   # would after the ones before it: placing a row sorts its chunk, so the chunk's last row
   # is then its greatest, which is read once, the first time a row is placed in it.
   defp sorting(late, state, ctx) do
-    lasts = state.chunks |> Enum.map(&last_key([&1], ctx)) |> List.to_tuple()
-    chunks = List.to_tuple(state.chunks)
+    chunks = state.chunks |> Laid.chunks() |> List.to_tuple()
+    lasts = chunks |> Tuple.to_list() |> Enum.map(&last_key(&1, ctx)) |> List.to_tuple()
 
     # Each chunk placed in: its held rows, read once, and the late rows it takes, the last
     # first; and each late row's chunk, the last first. A chunk placed in has its last key
@@ -1165,12 +1341,11 @@ defmodule Macaw.Data.Table.Apply do
 
     state = Enum.reduce(Map.keys(written), state, &wrote(&2, elem(chunks, &1)))
     state = rewritten_at(state, written)
-    chunks = List.to_tuple(state.chunks)
 
     targets
     |> Enum.reverse()
     |> Enum.reduce(state, fn {k, row}, state ->
-      index(state, row, Chunk.id(elem(chunks, k)), ctx)
+      index(state, row, Chunk.id(Laid.chunk(state.chunks, k)), ctx)
     end)
   end
 
@@ -1195,11 +1370,9 @@ defmodule Macaw.Data.Table.Apply do
   # The order key of the last held row, nothing held before everything: read from the
   # window column's last slot alone (macaw_data#233), or from the last row as read where
   # the chunk holds no window column.
-  defp last_key([], _ctx), do: {-1, 0}
+  defp last_key(nil, _ctx), do: {-1, 0}
 
-  defp last_key(chunks, ctx) do
-    chunk = List.last(chunks)
-
+  defp last_key(chunk, ctx) do
     if List.keymember?(ctx.header, ctx.time, 0),
       do: held_key(chunk, ctx),
       else: chunk |> Chunk.read() |> List.last() |> elem(0) |> key(ctx)
@@ -1372,10 +1545,10 @@ defmodule Macaw.Data.Table.Apply do
   defp append([], state, _inserted, _ctx), do: state
 
   defp append(rows, state, inserted, ctx) do
-    {kept, last} =
-      case state.chunks do
-        [] -> {[], []}
-        chunks -> {Enum.drop(chunks, -1), [List.last(chunks)]}
+    last =
+      case Laid.last(state.chunks) do
+        nil -> []
+        chunk -> [chunk]
       end
 
     {laid, next, state} =
@@ -1414,7 +1587,16 @@ defmodule Macaw.Data.Table.Apply do
       end
 
     state = Enum.reduce(last, state, &wrote(&2, &1))
-    laid_new(%{state | chunks: kept ++ laid, next: next}, laid)
+    laid_new(%{state | chunks: tail_laid(state.chunks, last, laid), next: next}, laid)
+  end
+
+  # The last chunk, where there is one, replaced by the first of `laid`, and the rest laid
+  # after it, each by its place (macaw_data#407): the chunks before it are not walked.
+  defp tail_laid(chunks, [], laid), do: Enum.reduce(laid, chunks, &Laid.append(&2, &1))
+
+  defp tail_laid(chunks, [_last], [filled | new]) do
+    chunks = Laid.put(chunks, Laid.count(chunks) - 1, filled)
+    Enum.reduce(new, chunks, &Laid.append(&2, &1))
   end
 
   # The rows appended indexed under the chunks they went to, in order: `into` the one chunk

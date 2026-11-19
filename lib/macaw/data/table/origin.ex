@@ -14,6 +14,10 @@ defmodule Macaw.Data.Table.Origin do
   @largest_float 1.7976931348623157e308
   @float_precision 9_007_199_254_740_992
   @earliest_us -377_705_116_800_000_000
+  # Number slots below these (2^50 over the span, spans below 2^40) lie in their rows'
+  # order, far from where a float's rounding can put one out of it (`ordered_slot?/2`).
+  @exact_slot 1_125_899_906_842_624
+  @exact_span 1_099_511_627_776
 
   @typedoc "An origin, normalized: the offset is the table's, not the origin's."
   @type t :: %{source: term(), resolution: term(), window: term() | nil, span: term() | nil}
@@ -200,6 +204,28 @@ defmodule Macaw.Data.Table.Origin do
   @spec windowed?(t() | nil) :: boolean()
   def windowed?(%{window: window, span: span}) when window != nil and span != nil, do: true
   def windowed?(_origin), do: false
+
+  @doc false
+  # Whether the chunks of a table in event time lie in their slots' order about `slot`
+  # (macaw_data#407), so the chunk of a slot, and the place for a new one, are found by
+  # bisecting the chunks by slot: a slot no chunk out of that order can be on either side
+  # of. Rows are held in their positions' order (spec/01 §1.5), and a time's slot is the
+  # start of its span in exact microseconds, so time slots ascend with the rows. A number's
+  # does too while it is exact: past a float's precision over the span a value is its own
+  # slot's start (`slot/2`), and near it an integer's exact slot and a float's rounded one
+  # may come out of order, by less than a span, the same slot then laid in two chunks
+  # apart. Those lie past 2^52 over the span, far from any slot this answers true for, so
+  # a chunk out of order there is on the same side of this slot as its neighbors. `nil`,
+  # every value missing, is last.
+  @spec ordered_slot?(t(), term()) :: boolean()
+  def ordered_slot?(_origin, nil), do: true
+  def ordered_slot?(_origin, %DateTime{}), do: true
+  def ordered_slot?(_origin, %NaiveDateTime{}), do: true
+
+  def ordered_slot?(%{span: span}, slot) when is_number(span) and is_number(slot),
+    do: span < @exact_span and abs(slot) < min(span, 1) * @exact_slot
+
+  def ordered_slot?(_origin, _slot), do: false
 
   @doc false
   # The slot a window value lies in, under an origin in event time; `:invalid`, which no
