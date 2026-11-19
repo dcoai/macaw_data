@@ -554,6 +554,54 @@ defmodule Macaw.Data.Source.Push do
     end
   end
 
+  # The extent of a table's window column at the end asked (macaw_data#383): a source's
+  # table is held in its window field's order, a missing value last (spec/01 §2.6), so the
+  # least is its first run's and the greatest the last run's holding a value, read back
+  # over every earlier run whose greatest is equal, so the first of equal values is the
+  # one answered, as `Table.extent/2` answers it. Any other table is read whole.
+  defp ends(table, name, type, which) do
+    if Table.sorted(table) == name,
+      do: sorted_ends(table, name, type, which),
+      else: Table.extent(table, name)
+  end
+
+  defp sorted_ends(table, name, _type, :earliest) do
+    case Table.chunks(table) do
+      [] -> nil
+      [{_chunk, _first, count} | _] -> Table.extent(Table.slice(table, 0, count), name)
+    end
+  end
+
+  defp sorted_ends(table, name, type, :latest) do
+    {runs, _end} =
+      Enum.map_reduce(Table.chunks(table), 0, fn {_c, _f, count}, at ->
+        {{at, count}, at + count}
+      end)
+
+    runs
+    |> Enum.reverse()
+    |> Stream.map(fn {at, count} ->
+      {at, count, Table.extent(Table.slice(table, at, count), name)}
+    end)
+    |> Stream.drop_while(fn {_at, _count, extent} -> extent == nil end)
+    |> Enum.reduce_while(nil, fn
+      {at, count, {_least, greatest}}, nil ->
+        {:cont, {at, at + count, position(type, greatest)}}
+
+      {at, _count, extent}, {from, to, top} ->
+        if extent != nil and position(type, elem(extent, 1)) == top,
+          do: {:cont, {at, to, top}},
+          else: {:halt, {from, to, top}}
+    end)
+    |> case do
+      nil -> nil
+      {from, to, _top} -> Table.extent(Table.slice(table, from, to - from), name)
+    end
+  end
+
+  defp position(:time, value), do: Order.instant(value)
+  defp position(:number, value), do: value
+
   # -- a run of increments (macaw_data#375) ------------------------------------------------
 
   # The messages in order, each run of two or more increments that may be applied as one
@@ -1110,7 +1158,26 @@ defmodule Macaw.Data.Source.Push do
   # A delivery's rows as the held table: the schema's fields as columns, packed as the
   # edge packs them, in the window field's order with rows of no window value last, on the
   # source's origin. `{:ok, held}` or the packing's faults.
-  defp holding(push, %Delivery{} = delivery, schema) do
+  # A snapshot whose rows are a packed table of the schema's columns is held from its
+  # columns (macaw_data#383), no row map built; one whose rows aren't in the window
+  # field's order, which the source's table refuses, is held as its rows are, sorted.
+  defp holding(push, %Delivery{rows: %Table{} = given} = delivery, schema) do
+    with true <-
+           Enum.map(Table.names(given), &{&1, Table.column_type(given, &1)}) == header(schema),
+         columns =
+           for({name, type} <- header(schema), do: {name, type, Table.column(given, name)}),
+         {:ok, table} <-
+           Table.new(columns, origin: origin(push, schema, delivery.served.resolution)) do
+      served = %{delivery.served | ordered: nil}
+      {:ok, %{delivery | rows: table, names: nil, retracted: [], replace: [], served: served}}
+    else
+      _rows -> held_rows(push, delivery, schema)
+    end
+  end
+
+  defp holding(push, %Delivery{} = delivery, schema), do: held_rows(push, delivery, schema)
+
+  defp held_rows(push, %Delivery{} = delivery, schema) do
     with {:ok, rows} <- Delivery.named_rows(delivery),
          rows = ordered(rows, Schema.window_field(schema), schema),
          columns =
@@ -1283,7 +1350,7 @@ defmodule Macaw.Data.Source.Push do
   defp extreme(table, name, which) do
     case Table.column_type(table, name) do
       type when type in [:time, :number] ->
-        case Table.extent(table, name) do
+        case ends(table, name, type, which) do
           nil -> nil
           {least, _greatest} when which == :earliest -> least
           {_least, greatest} -> greatest

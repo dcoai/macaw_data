@@ -17,9 +17,10 @@ defmodule Macaw.Data.PushDrainCostTest do
   # Reductions for draining one 1,000-row increment into the 50,000-row holding: with the
   # open chunk nearly full (7,056 rows), and the first drain after the snapshot. Measured
   # 243,533 and 591,168 (439,545 and 785,932 before macaw_data#215, 1,551,511 and
-  # 10,266,302 before macaw_data#204).
+  # 10,266,302 before macaw_data#204); the first drain 278,503 since macaw_data#383 reads
+  # the window's ends from the holding's first and last runs (364,803 before, after #377).
   @drain_budget 300_000
-  @first_budget 670_000
+  @first_budget 350_000
   # How much more a drain into a nearly full open chunk may cost than into a nearly empty
   # one: measured 36,891 (1,054,975 before).
   @growth_budget 80_000
