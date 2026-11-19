@@ -1520,7 +1520,7 @@ a tick with nothing due over ten readers costs a pinned count of reductions
 
 ### 6.4 Source managers {#sources-managers}
 
-**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1).
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1) and the read planner (§6.4.2).
 
 #### 6.4.1 Subscriptions and demand {#sources-managers-demand}
 
@@ -1543,6 +1543,24 @@ for generated subscriptions and chunks, given by id or slot, covering/2, count/2
 
 ```test:managers-demand-cost
 subscribe, move and unsubscribe of a one-slot window beside 10,000 subscriptions cost at most a small multiple of the same beside 10 (reductions), and less than a linear scan of the subscriptions
+```
+
+#### 6.4.2 The read planner {#sources-managers-planner}
+
+**The planner turns demand into as few, well-sized reads as the adapter allows.** `Macaw.Data.Source.Planner.plan(needed, held, opts)` answers the reads to make, each a range of slots (§6.4.1), sorted and disjoint: the slots `needed` lacks from `held` (what the manager holds, and what it has asked and not yet heard back), and only those, but where merging or reading ahead adds held slots on purpose. `Macaw.Data.Source.Ranges` holds the algebra over such lists of ranges (`union/2`, `subtract/2`, `intersect/2`, `covers?/2`, `normalize/1`), sorted and disjoint, merged where they meet, either end `nil` for unbounded.
+
+- **Gaps closer than the merge distance are one read.** Two gaps at most `Cost.merge_distance/2` slots apart are read as one, the slots between them read too, held or not, since one call costs more than reading their rows. No other slot is read but the read-ahead, so nothing held further from a gap is read again.
+- **A gap longer than `cap:` slots** (`64` by default) is read in pieces of at most `cap:` slots, in order, so its first part is not held back by the rest. An open-ended read is not split.
+- **`ahead:` slots are read ahead on a moving leading edge** (`0` by default): the last read, when its end is bounded, reaches that many slots further, up to the first slot held. The caller asks it when the edge moved forward.
+- **An adapter that doesn't honor windows** (`windows: false`) is planned as one whole read, `[{nil, nil}]`, whenever anything is needed and not held.
+- **The merge distance is measured, not set.** `Macaw.Data.Source.Planner.Cost` is the cost model the planner is given: `new/1` takes an optional starting estimate, `call:` a read's overhead and `row:` its cost a row, in any unit the owner measures (microseconds, reductions); `observe(cost, rows, measured)` adds a read of `rows` rows that cost `measured`. `estimate/1` is `{call, row}` fitted to the observations by least squares, the newer weighted more (each earlier one by 0.95), once two of different row counts are seen, else the starting estimate, else one call costing a chunk's rows (`row: 1.0`, `call: chunk_rows/0`), so slots one span apart merge. `merge_distance(cost, rows_per_slot)` is the whole slots whose rows cost no more than one call, `read/2` what a read of so many rows costs (an eviction's weight, §6.4). Neither is negative. A value it can't use is `{[key], {:type, :number}}`, every fault at once.
+
+```test:managers-planner
+for generated needed and held ranges, open bounds included, merge distances, caps and read-ahead, the reads cover every needed slot not held, are sorted and disjoint, read another slot only between two gaps merged, at most the merge distance apart, or ahead at the last, never past the cap when bounded; gaps within the distance are one read and further ones two; a source not honoring windows gets one whole read, or none; the range algebra agrees with sets of slots
+```
+
+```test:managers-planner-cost
+for a generated overhead and per-row cost, observations of reads of several row counts fit them back; with one row count or none the starting estimate holds, else a chunk's rows a call; the merge distance is the whole slots one call pays for; bad values are faults
 ```
 
 ## 7. Credentials {#sources-credentials}
