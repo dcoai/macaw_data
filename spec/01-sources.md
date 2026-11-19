@@ -381,6 +381,14 @@ for generated window values of every kind of time at several precisions, at one 
 for generated increments whose rows spell the columns' names as strings or atoms, mixed in a row and across rows, with keys no column spells, and retractions of held rows spelled either way, every chunk apply/2 answers is the full rewrite's, byte for byte, its faults and unheld counts the same
 ```
 
+```test:range-cut
+for generated holdings in slots of 5, 10 and 25 and by row count, open, and one or two replacements of every reach (inside a chunk, straddling chunks, whole slots, empty ranges), with and without identities, every chunk apply/2 builds is byte for byte the reference's, faults and unheld counts alike
+```
+
+```test:range-cut-cost
+a 100-row replacement into an open 8,192-row chunk is under 1,300,000 reductions, measured on the Elixir path
+```
+
 ```test:table-predicate
 a replacement over a settled chunk is a predicate delete that reads as its row form, and needs no fetch of a cold chunk
 ```
@@ -1323,6 +1331,7 @@ a request names the subscription it is a snapshot for, nil by default, and refus
 - **Inside a replaced range, the replacement is the whole truth for that increment.** Any other row insertion or retraction in the same increment that falls inside it is `{:conflict, row}` in `errors`, and not applied; a replacement's own row outside its range or identities is `{:outside, row}`; a replacement overlapping another of the same increment is `{:overlap, range}`, and not applied.
 - **A row with no window value** lies inside only a range open at both ends. A schema with no window field takes only that range; any other is `{:replace, :no_window_field}`.
 - **A full snapshot is the limit case:** the whole range, every identity (§2.5).
+- **What it costs is where it falls** (macaw_data#379). A range wholly covering a slot, every identity, is a chunk swap: the chunk is dropped and the slot's rows, packed once with the increment's (§1.1.4), are its new chunk. A range reaching part of an open chunk takes its rows out by bisection over the window column and cuts the rest where the columns lie, the chunk not written at all where the range takes nothing, and its rows are inserted as any increment's are; part of a settled chunk is a predicate delete (§1.1.4). So **a detector aligns its ranges to slots where it can**: a range of exactly one slot is one chunk swapped, where the same rows straddling two cut and join both chunks (measured 2026-11-19 on settled chunks, 2,921,169 reductions against 4,491,559).
 - **Downstream,** a derived source receives the replacement as it is: it is part of the changelog's vocabulary. A consumer that needs a plain Z-set computes it against its own held state.
 - **Changes to aggregated or thinned rows go through `replace`.** A source sends a changed bucket as a `replace` over that bucket's span, limited to its identity, which applies whatever the reader holds.
 

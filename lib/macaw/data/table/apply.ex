@@ -651,15 +651,8 @@ defmodule Macaw.Data.Table.Apply do
             {[chunk | chunks], n + 1, touched, index, deltas, wrote_into(written, chunk)}
 
           true ->
-            {gone, rows} =
-              chunk
-              |> Chunk.read()
-              |> Enum.map(&elem(&1, 0))
-              |> Enum.split_with(&Delta.matches?(&1, predicate, ctx.time))
-
-            index = Enum.reduce(gone, index, &forget(&2, &1, Chunk.id(chunk), ctx))
-            laid = rewritten(chunk, rows, ctx)
-            written = wrote_into(written, chunk)
+            {laid, index} = range_cut(chunk, predicate, index, ctx)
+            written = if laid == [chunk], do: written, else: wrote_into(written, chunk)
             {Enum.reverse(laid, chunks), n + length(laid), touched, index, deltas, written}
         end
       end)
@@ -672,6 +665,41 @@ defmodule Macaw.Data.Table.Apply do
         deltas: deltas,
         written: written
     }
+  end
+
+  # An open chunk without the rows a range takes out, and the index without them
+  # (macaw_data#379): found by bisection over its window column and cut where its columns
+  # lie (`Chunk.range_rows/3`, `Chunk.without_rows/2`), the chunk as it is where the range
+  # takes nothing; else its rows read, matched and the rest packed again. Either way the
+  # chunk is the one packing the rows left builds. Late rows it holds as side rows are
+  # merged into its base first, which reads as it does.
+  defp range_cut(chunk, predicate, index, ctx) do
+    chunk = Chunk.compact(chunk)
+
+    with {:ok, gone} <- Chunk.range_rows(chunk, predicate, ctx.time),
+         {:ok, laid} <- range_laid(chunk, gone) do
+      rows = for i <- gone, do: hd(Chunk.rows(chunk, i, 1))
+      {laid, Enum.reduce(rows, index, &forget(&2, &1, Chunk.id(chunk), ctx))}
+    else
+      _read ->
+        {gone, rows} =
+          chunk
+          |> Chunk.read()
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.split_with(&Delta.matches?(&1, predicate, ctx.time))
+
+        index = Enum.reduce(gone, index, &forget(&2, &1, Chunk.id(chunk), ctx))
+        {rewritten(chunk, rows, ctx), index}
+    end
+  end
+
+  defp range_laid(chunk, []), do: {:ok, [chunk]}
+
+  defp range_laid(chunk, gone) do
+    case Chunk.without_rows(chunk, gone) do
+      {:ok, cut} -> {:ok, [cut]}
+      :repack -> :read
+    end
   end
 
   # The index without a chunk's rows, or one row of a chunk.

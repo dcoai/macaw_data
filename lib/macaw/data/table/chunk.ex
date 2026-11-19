@@ -918,6 +918,29 @@ defmodule Macaw.Data.Table.Chunk do
 
   defp gathered(_state, _delta), do: :read
 
+  @doc false
+  # The rows of a chunk packed from its own rows that a range predicate takes out
+  # (spec/01 §4.2's scope, macaw_data#379), their indexes ascending: found by bisection
+  # over its window column, `window`, in its order, as a settled chunk's delta finds
+  # them (`gathered/2`). `:read` for a chunk with a delta or a cold base, a window column
+  # with no position to search or a row with none.
+  @spec range_rows(t(), map(), term()) :: {:ok, [non_neg_integer()]} | :read
+  def range_rows(%__MODULE__{delta: nil, fetch: nil, size: n} = chunk, predicate, window)
+      when window != nil do
+    with true <- List.keymember?(chunk.header, window, 0),
+         column = Map.fetch!(chunk.columns, window),
+         probe when probe != nil <- position_probe(column),
+         true <- Bitmap.all?(Column.validity(column), n),
+         {:ok, matched} <-
+           matched(chunk, chunk.columns, probe, n, %Delta{predicates: [predicate]}) do
+      {:ok, Enum.sort(matched)}
+    else
+      _read -> :read
+    end
+  end
+
+  def range_rows(%__MODULE__{}, _predicate, _window), do: :read
+
   defp sided(_state, %Delta{side: []}, columns, bases, _kept), do: {:ok, columns, bases}
 
   defp sided(state, %Delta{side: side, window: window}, columns, bases, kept) do
