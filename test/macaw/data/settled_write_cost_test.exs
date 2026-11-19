@@ -72,4 +72,31 @@ defmodule Macaw.Data.SettledWriteCostTest do
     assert late < @late_budget, "late row: #{late}"
     assert replace < @replace_budget, "replacement: #{replace}"
   end
+
+  # The 1st and 10th of successive 100-row replacements into one settled chunk: measured
+  # 2026-11-18 at 222,996 and 222,996 (223,006 and 359,074 with the read view made without
+  # decoding but before compaction on write, its predicates and side rows piled up in the
+  # delta; 3.5 times the 1st before macaw_data#376).
+  @growth_budget 20_000
+
+  @tag verifies: "settled-compaction-cost"
+  @tag timeout: 300_000
+  test "the 10th replacement into a settled chunk costs what the 1st does" do
+    replacement = fn k ->
+      from = 4_000 + 100 * k
+      rows = for i <- from..(from + 99), do: row(i, 50 + k)
+      change(replace: [%{from: from, to: from + 100, identities: nil, rows: rows}])
+    end
+
+    {costs, _table} =
+      Enum.map_reduce(1..10, holding(), fn k, table ->
+        change = replacement.(k)
+        cost = if k in [1, 10], do: [work(table, change)], else: []
+        {table, [], 0} = Table.apply(table, change)
+        {cost, table}
+      end)
+
+    [first, tenth] = List.flatten(costs)
+    assert tenth - first < @growth_budget, "1st #{first}, 10th #{tenth}"
+  end
 end

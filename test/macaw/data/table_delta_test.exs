@@ -274,8 +274,16 @@ defmodule Macaw.Data.TableDeltaTest do
       replace = [%{from: 2, to: 9, identities: ["a"], rows: [row("a", 6, 0)]}]
       applied = apply!(table, settled: 10, replace: replace)
 
+      # Landed as a predicate delete over the base, then, the chunk being warm, compacted
+      # on write (macaw_data#376): its read view is its base, of the same id and digest.
       settled = chunk(applied, slot(0))
-      assert Chunk.delta?(settled) and settled.columns == old.columns
+      refute Chunk.delta?(settled)
+      assert Chunk.id(settled) == Chunk.id(old) and settled.columns != old.columns
+
+      {:ok, rebuilt} =
+        Chunk.of_rows(Chunk.header(old), Table.rows!(applied), Chunk.id(old))
+
+      assert Chunk.digest(settled) == Chunk.digest(rebuilt)
 
       assert Table.rows!(applied) ==
                sorted([
@@ -303,7 +311,8 @@ defmodule Macaw.Data.TableDeltaTest do
       replace = [%{from: 2, to: 9, identities: ["a"], rows: [row("a", 6, 2)]}]
       replaced = apply!(table, settled: 10, replace: replace)
 
-      assert Chunk.delta?(chunk(replaced, slot(0)))
+      # A warm chunk whose delta holds a predicate is compacted on write (macaw_data#376).
+      refute Chunk.delta?(chunk(replaced, slot(0)))
       assert Table.rows!(replaced) == sorted(base ++ [row("a", 6, 2)])
     end
   end

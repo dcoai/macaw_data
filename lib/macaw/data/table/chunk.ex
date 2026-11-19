@@ -1117,11 +1117,19 @@ defmodule Macaw.Data.Table.Chunk do
   end
 
   @doc false
-  # Whether the delta has reached a quarter of the base's rows: time to compact.
+  # Whether a changed chunk is compacted now (macaw_data#376): a warm chunk whose delta
+  # holds a predicate always, its read view already made, so predicates never pile up
+  # across increments; any other once its delta's effect, the base rows it takes out and
+  # the side rows it adds, reaches a quarter of the base's rows. A cold chunk never is.
   @spec due?(t()) :: boolean()
   def due?(%__MODULE__{delta: nil}), do: false
   def due?(%__MODULE__{fetch: fetch}) when fetch != nil, do: false
-  def due?(%__MODULE__{delta: delta} = chunk), do: 4 * Delta.size(delta) >= chunk.base_rows
+  def due?(%__MODULE__{delta: %Delta{predicates: [_ | _]}}), do: true
+
+  def due?(%__MODULE__{delta: delta, size: size, base_rows: base_rows}) do
+    sides = length(delta.side)
+    4 * (base_rows - (size - sides) + sides) >= base_rows
+  end
 
   defp base(%__MODULE__{fetch: nil, columns: columns}), do: columns
   defp base(%__MODULE__{fetch: fetch}), do: fetch.()
