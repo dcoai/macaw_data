@@ -1467,6 +1467,17 @@ a changed count or marker gives a notice for that slot alone, merged with its ch
 for a fixture adapter answering watermarks and generated insertions, updates and deletions, subscriptions and moves, a manager applying the detector's notices and its reads holds, once no notice remains, every subscription's window as a direct fetch answers it
 ```
 
+#### 4.5.1 The file detector {#sources-detectors-files}
+
+**A source over files is detected by each file's mtime and size,** where no watcher runs: `Macaw.Data.Source.Detector.Files`. Its options: the source's `name:` and the files' `glob:`, both required; `map:`, a function of a path answering what that file holds as a notice's `what` (§5.1: `{:range, from, to}`, `{:identities, ids}` or `:all`), `:all` for every file by default; `sees:`, `:all` by default, since a removed file is seen. The file system is read through `list:` (a glob's paths, `Path.wildcard/1` by default) and `stat:` (a path's `{:ok, %File.Stat{}}` or an error, `File.stat/2` with POSIX times by default), so a host may give its own.
+
+- **Each poll lists the files and stats each:** a file new, removed, or whose mtime or size moved is a notice of what `map:` says it holds; a file that can't be stated is removed. Notices of `:all` are one, and notices that are the same are one. The first poll, with nothing seen before, is `Change.all/1`: what was read before it may already have moved.
+- **A watcher where the OS has one** (inotify, FSEvents) is a process, so the runtime's: it answers the same notices as they happen.
+
+```test:detector-files
+on a temp directory, the first poll is all; nothing changed is nothing; a new file, a rewritten file, a file touched to a later mtime at the same size and a removed file are each a notice of what map says it holds; a file that can't be stated is removed; map's ranges and identities come through; options it needs are required
+```
+
 ## 5. Change notification {#sources-change}
 
 **"This source's data changed; re-read it."** Any writer (an editing component after a commit, a host after an import) announces a change to a source by name, or the source pushes. Every reader on the page, and on other pages through the notification behavior ([macaw_compose 00](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals) goal 3), re-fetches. Components never need to know who else reads the same data. (macaw_compose#9.) The notice says **what** changed, so a reader re-reads only that (dco-tek/macaw/macaw#108).
