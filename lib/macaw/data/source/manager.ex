@@ -36,7 +36,7 @@ defmodule Macaw.Data.Source.Manager do
   }
 
   alias Macaw.Data.Source.Planner.Cost
-  alias Macaw.Data.Source.Manager.Index
+  alias Macaw.Data.Source.Manager.{Answer, Distinct, Index}
   alias Macaw.Data.Table.Chunk
 
   defstruct [
@@ -58,6 +58,12 @@ defmodule Macaw.Data.Source.Manager do
     stale: [],
     log: %{},
     cost: nil,
+    tick: 0,
+    released: [],
+    sizes: %{},
+    evicted: 0,
+    reread: 0,
+    evicted_slots: [],
     touched: MapSet.new(),
     published: %{},
     entries: [],
@@ -180,7 +186,11 @@ defmodule Macaw.Data.Source.Manager do
   @spec at(t(), term()) :: {:ok, t()} | {:error, [fault(), ...]}
   def at(%__MODULE__{} = m, now), do: demanded(m, Subscriptions.at(m.subs, now))
 
-  defp demanded(%__MODULE__{} = m, {:ok, subs, _change}), do: {:ok, %{m | subs: subs}}
+  defp demanded(%__MODULE__{} = m, {:ok, subs, %{released: released}}) do
+    tick = m.tick + 1
+    {:ok, %{m | subs: subs, tick: tick, released: m.released ++ Enum.map(released, &{&1, tick})}}
+  end
+
   defp demanded(_m, {:error, faults}), do: {:error, faults}
 
   @doc "The readers' subscriptions."
@@ -410,7 +420,15 @@ defmodule Macaw.Data.Source.Manager do
         {read, %{m | next_read: m.next_read + 1, flight: flight}}
       end)
 
-    {reads, %{m | stale: Ranges.subtract(m.stale, ranges)}}
+    reread = Enum.count(ranges, &(Ranges.intersect([&1], m.evicted_slots) != []))
+
+    {reads,
+     %{
+       m
+       | stale: Ranges.subtract(m.stale, ranges),
+         reread: m.reread + reread,
+         evicted_slots: Ranges.subtract(m.evicted_slots, ranges)
+     }}
   end
 
   # The slots read and not yet applied: in flight, or answered and waiting for a drain.
@@ -562,68 +580,13 @@ defmodule Macaw.Data.Source.Manager do
     end
   end
 
-  defp read_change(m, %{range: range}, %Delivery{} = d) do
-    with {:ok, rows} <- Delivery.named_rows(d) do
-      {from, to} = bounds(m.axis, range)
-
-      Delivery.new([],
-        schema: d.schema,
-        served: [
-          resolution: d.served.resolution,
-          stale: d.served.stale,
-          note: d.served.note,
-          complete_until: claim(m, d.served.complete_until)
-        ],
-        replace: [
-          %{
-            from: from,
-            to: to,
-            identities: nil,
-            rows: Enum.filter(rows, &in_range?(m, &1, range))
-          }
-        ]
-      )
-    end
-  end
-
-  defp bounds(axis, {lo, hi}), do: {Subscriptions.start(axis, lo), Subscriptions.start(axis, hi)}
-
-  # A read's claim kept unless it is behind the one held, which a late answer's may be.
-  defp claim(_m, nil), do: nil
-
-  defp claim(m, claim) do
-    held = held_claim(m)
-
-    if held != nil and Window.comparable?(held, claim) and Window.compare(claim, held) == :lt,
-      do: nil,
-      else: claim
-  end
+  defp read_change(m, %{range: range}, %Delivery{} = d),
+    do: Answer.change(m.axis, schema(m), range, d, held_claim(m))
 
   defp held_claim(m) do
     case Push.held(m.push) do
       %Delivery{served: served} -> served.complete_until
       nil -> nil
-    end
-  end
-
-  # Whether a row lies in a range of slots.
-  defp in_range?(_m, _row, {nil, nil}), do: true
-
-  defp in_range?(m, row, {lo, hi}) do
-    case value_slot(m, row) do
-      k when is_integer(k) -> (lo == nil or k >= lo) and (hi == nil or k < hi)
-      _none -> false
-    end
-  end
-
-  defp value_slot(m, row) do
-    with field when field != nil <- Schema.window_field(schema(m)),
-         value when value != nil <- Table.get(row, field),
-         true <- Window.time?(value),
-         {k, _next} <- Subscriptions.slots_of(m.axis, [value, value], :outer) do
-      k
-    else
-      _none -> nil
     end
   end
 
@@ -644,25 +607,7 @@ defmodule Macaw.Data.Source.Manager do
     touched(%{m | push: push}, push)
   end
 
-  defp clipped(m, %Delivery{} = d, range) do
-    {s, e} = bounds(m.axis, range)
-
-    with {:ok, rows} <- Delivery.named_rows(d) do
-      replace =
-        for r <- d.replace,
-            from <- [Window.latest(r.from, s)],
-            to <- [Window.earliest(r.to, e)],
-            not (from != nil and to != nil and Window.compare(from, to) != :lt),
-            do: %{r | from: from, to: to, rows: Enum.filter(r.rows, &in_range?(m, &1, range))}
-
-      Delivery.new(Enum.filter(rows, &in_range?(m, &1, range)),
-        schema: d.schema,
-        served: [resolution: d.served.resolution, stale: d.served.stale, note: d.served.note],
-        retracted: Enum.filter(d.retracted, &in_range?(m, &1, range)),
-        replace: replace
-      )
-    end
-  end
+  defp clipped(m, %Delivery{} = d, range), do: Answer.clipped(m.axis, schema(m), d, range)
 
   # The increments kept only while a read is out or an answer waits, from the oldest's
   # position on.
@@ -780,6 +725,185 @@ defmodule Macaw.Data.Source.Manager do
   @doc "The slots held but due a read: a poll's, a notice's, or a failed read's."
   @spec stale(t()) :: [Ranges.range()]
   def stale(%__MODULE__{stale: stale}), do: stale
+
+  # -- memory and distinct values (spec/01 §6.4.5) ---------------------------------------------
+
+  @doc """
+  The holding under `bytes` where it can (spec/01 §6.4.5): the chunks no reader covers
+  evicted, oldest uncovered first, weighted by their re-read cost, until the holding
+  fits; the open chunk and every covered chunk pinned. An evicted chunk leaves the held
+  slots and the next publication. A budget that is no non-negative integer is
+  `{:error, [{[:bytes], {:type, :non_neg_integer}}]}`.
+  """
+  @spec evict(t(), non_neg_integer()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def evict(%__MODULE__{} = m, bytes) when is_integer(bytes) and bytes >= 0 do
+    {sizes, chunks} = sized(m)
+    m = %{m | sizes: sizes}
+    total = chunks |> Enum.map(&elem(&1, 2)) |> Enum.sum()
+
+    if total <= bytes do
+      {:ok, m}
+    else
+      open = open_slot(m)
+
+      {_left, gone} =
+        chunks
+        |> Enum.reject(fn {id, _rows, _size} -> pinned?(m, id, open) end)
+        |> Enum.sort_by(&score(m, &1), :desc)
+        |> Enum.reduce_while({total, []}, fn {id, _rows, size}, {left, gone} ->
+          if left <= bytes, do: {:halt, {left, gone}}, else: {:cont, {left - size, [id | gone]}}
+        end)
+
+      {:ok, evicted(m, gone)}
+    end
+  end
+
+  def evict(%__MODULE__{}, _bytes), do: {:error, [{[:bytes], {:type, :non_neg_integer}}]}
+
+  # Each held chunk's id, rows and size, its size counted once a version.
+  defp sized(m) do
+    case Push.held(m.push) do
+      %Delivery{rows: %Table{} = table} ->
+        table
+        |> Table.chunks()
+        |> Enum.map_reduce(%{}, fn {chunk, _first, count} = view, sizes ->
+          id = Chunk.id(chunk)
+          content = content(view)
+
+          size =
+            case Map.get(m.sizes, id) do
+              {^content, size} -> size
+              _other -> :erlang.external_size(chunk)
+            end
+
+          {{id, count, size}, Map.put(sizes, id, {content, size})}
+        end)
+        |> then(fn {chunks, sizes} -> {sizes, chunks} end)
+
+      _nothing ->
+        {%{}, []}
+    end
+  end
+
+  defp pinned?(m, id, open) do
+    Subscriptions.pinned?(m.subs, id) or (open != nil and slot(m.axis, id) == open)
+  end
+
+  # The turns since a chunk was last covered over what re-reading it costs: the oldest and
+  # cheapest go first. A chunk never covered is as old as the manager.
+  defp score(m, {id, rows, _size}) do
+    range = slot_range(m.axis, id)
+
+    since =
+      m.released
+      |> Enum.filter(fn {released, _tick} -> Ranges.covers?([released], range) end)
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.max(fn -> 0 end)
+
+    (m.tick - since + 1) / max(Cost.read(m.cost, rows), 1.0e-9)
+  end
+
+  defp evicted(m, []), do: m
+
+  defp evicted(m, ids) do
+    ranges = Enum.map(ids, &slot_range(m.axis, &1))
+    held = Ranges.subtract(m.held, Enum.reject(ranges, &(&1 == {nil, nil})))
+    whole_gone? = {nil, nil} in ranges
+
+    %{
+      m
+      | push: Push.drop(m.push, ids),
+        held: if(whole_gone?, do: [], else: held),
+        unplaced: m.unplaced and not whole_gone?,
+        stale: Ranges.subtract(m.stale, ranges),
+        touched: Enum.into(ids, m.touched),
+        sizes: Map.drop(m.sizes, ids),
+        evicted: m.evicted + length(ids),
+        evicted_slots: Ranges.union(m.evicted_slots, ranges),
+        released: Enum.filter(m.released, fn {r, _t} -> Ranges.intersect([r], held) != [] end)
+    }
+  end
+
+  @doc """
+  What the manager holds and what eviction cost (spec/01 §6.4.5): `%{chunks, bytes, held,
+  stale, in_flight, evicted, reread}`, `bytes` its chunks' sizes as the BEAM sees them,
+  `evicted` the chunks evicted so far, `reread` the reads that read an evicted slot again.
+  """
+  @spec info(t()) :: map()
+  def info(%__MODULE__{} = m) do
+    {_sizes, chunks} = sized(m)
+
+    %{
+      chunks: length(chunks),
+      bytes: chunks |> Enum.map(&elem(&1, 2)) |> Enum.sum(),
+      held: m.held,
+      stale: m.stale,
+      in_flight: map_size(m.flight),
+      evicted: m.evicted,
+      reread: m.reread
+    }
+  end
+
+  @doc """
+  A field's distinct values in a window (`nil` for everything) from what the manager holds
+  (spec/01 §6.4.5): `{:ok, values}`, in no set order, `nil` among them where a row lacks
+  one; `{:error, {:not_held, ranges}}` for the window's slots not held; `{:error,
+  [{[:field], {:unknown_field, field}}]}`. A dictionary column is read by its codes.
+  """
+  @spec distinct(t(), Table.name(), Subscriptions.window()) ::
+          {:ok, [term()]} | {:error, term()}
+  def distinct(%__MODULE__{} = m, field, window \\ nil) do
+    schema = schema(m)
+    name = to_string(field)
+    range = Subscriptions.slots_of(m.axis, window, :outer)
+    wanted = if window == nil and not whole?(m.axis), do: m.unplaced, else: true
+    missing = Ranges.subtract([range], m.held)
+
+    cond do
+      not Map.has_key?(schema.fields, name) ->
+        {:error, [{[:field], {:unknown_field, field}}]}
+
+      missing != [] or not wanted ->
+        {:error, {:not_held, if(missing == [], do: [range], else: missing)}}
+
+      true ->
+        with {:ok, %Delivery{rows: %Table{} = table}} <- windowed(m, window) do
+          {:ok, Distinct.values(table, name)}
+        else
+          {:ok, _nothing} -> {:ok, []}
+          {:error, faults} -> {:error, faults}
+        end
+    end
+  end
+
+  # The held chunks a window covers, finished for it as a source that honors none of it.
+  defp windowed(m, window) do
+    case Push.held(m.push) do
+      %Delivery{rows: %Table{} = table} ->
+        index = %Index{
+          schema: schema(m),
+          header: header(table),
+          sorted: Table.sorted(table),
+          served: Push.held(m.push).served,
+          axis: m.axis,
+          whole: whole?(m.axis),
+          chunks:
+            for(
+              {chunk, _f, _c} = view <- Table.chunks(table),
+              do: {slot_number(m.axis, Chunk.id(chunk)), view, 1}
+            )
+        }
+
+        read(
+          index,
+          fn {view, 1} -> view end,
+          Request.new!(window: window, now: DateTime.from_unix!(0))
+        )
+
+      nil ->
+        {:ok, nil}
+    end
+  end
 
   # -- publishing --------------------------------------------------------------------------------
 

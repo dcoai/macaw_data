@@ -1490,11 +1490,17 @@ the ceiling clamps a budget, reads a nil one at the ceiling and takes a page's l
 
 ### 6.2 On pages {#sources-running-pages}
 
-<!-- surfex: deferred #108: running sources on pages needs the page and surface runtime -->
+**A source runs on pages through its source manager** (§6.4, dco-tek/macaw/macaw#108): its reads, its holding and what readers read are macaw_data's values, and the processes that run them are the runtime's (§6.2.1).
 
-- **Sources are named and pooled by the page.**
-- **Pooling across pages** is required in v1 (macaw_compose#22, decision 9). A request to a source that declares itself `viewer_independent` is fetched **once, with the anonymous viewer**, for every page making it, and delivered to each through the notification behavior. Fetching as the anonymous viewer makes the result independent of the viewer by construction, whatever the source does with the viewer. A surface whose state is `:shared`, watched by many viewers, then costs one fetch per pulse, as a visualize board does today. A source that doesn't declare it is never pooled across viewers.
-- **Fetching never blocks the caller.** It runs out of process, with a liveness bound. The first render waits for a bounded time and then draws the loading state. (visualize.md C13 gap; dcotek_web.md C13.)
+- **Sources are named and pooled by the page,** and **pooled across pages** (required in v1, macaw_compose#22, decision 9) by subscribing to one manager: every page's reader of a source subscribes its window to the manager of that source, so overlapping windows are one demand and one read (§6.4.1, §6.4.2), held once, and each reader reads its window from what the manager published (§6.4.3).
+- **A source that declares itself `viewer_independent` is read once, with the anonymous viewer,** for every page: its manager takes no viewer (`Manager.new/3` refuses one, `{[:viewer], :viewer_independent}`), so its reads are independent of the viewer by construction, whatever the source does with the viewer. A surface whose state is `:shared`, watched by many viewers, then costs one read per change, as a visualize board does today. **A source that doesn't declare it is never pooled across viewers:** its owner keeps one manager per viewer, each reading with its viewer.
+- **Fetching never blocks the caller:** a manager plans its reads and takes their answers as values (§6.4.4), so its owner runs them off the caller.
+
+#### 6.2.1 Running them {#sources-running-pages-runtime}
+
+<!-- surfex: deferred #108: running managers on pages needs the page and surface runtime -->
+
+- **The managers run in processes,** one per source name per host (per viewer where required), their reads in turns with a liveness bound. The first render waits for a bounded time and then draws the loading state. (visualize.md C13 gap; dcotek_web.md C13.)
 - **`now` comes from the surface.** One instant per pulse keeps windows, freshness and ages consistent. (visualize.md C1.)
 
 ### 6.3 The monitor {#sources-monitor}
@@ -1549,7 +1555,7 @@ a tick with nothing due over ten readers costs a pinned count of reductions
 
 ### 6.4 Source managers {#sources-managers}
 
-**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) the manager, which holds the chunks and publishes them (§6.4.3), and its reads and refresh (§6.4.4).
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) the manager, which holds the chunks and publishes them (§6.4.3), its reads and refresh (§6.4.4), and its memory and distinct values (§6.4.5).
 
 #### 6.4.1 Subscriptions and demand {#sources-managers-demand}
 
@@ -1638,6 +1644,23 @@ for generated pulled and pushing sources, changelogs, subscriptions, moves and n
 
 ```test:managers-poll
 a polled ordered source reads only its open chunk and later, its settled chunks keeping their ids, versions and routing versions; an unordered source is read whole; a range notice re-reads only its slots, a notice during a read reads them again after it, an identity notice the chunks holding it, and a notice for another source nothing; a read with no position, an unknown id and a failed read are their faults
+```
+
+#### 6.4.5 Memory and distinct values {#sources-managers-memory}
+
+**Chunks no subscription covers are evicted under a budget its owner gives** (a host's, shared among its managers).
+
+- **`evict(manager, bytes)`** answers `{:ok, manager}` holding at most `bytes` of chunks where it can: the chunks no reader's window covers (`Subscriptions.pinned?/2` false) are evicted **oldest uncovered first, weighted by what re-reading them would cost**, `Planner.Cost.read/2` of their rows: the highest of the turns since the chunk was last covered (a chunk never covered, read ahead or past the demand, the oldest) over its re-read cost goes first. **The open chunk** (§6.4.4's, the first slot not settled, else the last held) **and every covered chunk are pinned**, so a holding of only those stays over the budget. A chunk evicted leaves the held slots, so a reader subscribing to it again reads it again; the next publication drops it (§6.4.3). A budget that is no non-negative integer is `{[:bytes], {:type, :non_neg_integer}}`.
+- **What it holds is counted by its chunks' sizes as the BEAM sees them** (`:erlang.external_size/1` of each chunk, its binaries at their size), each counted once a version. The process memory a chunk's binaries hold until every reader drops them is the runtime's to report.
+- **`info(manager)`** reports what it holds and what eviction cost: `%{chunks, bytes, held, stale, in_flight, evicted, reread}`, `evicted` the chunks evicted so far and `reread` the reads that read an evicted slot again, so a budget set too low shows as re-reads, never silently.
+- **`distinct(manager, field, window)`** answers a field's distinct values in a window (`nil` for everything) from what the manager holds, without reading the source, for a request-time check (macaw's `Page.check/3`): `{:ok, values}`, in no set order, `nil` among them where a row lacks one, the rows the window keeps (§2.4) and no other; `{:error, {:not_held, ranges}}` naming the window's slots not held; `{:error, [{[:field], {:unknown_field, field}}]}`. **A dictionary column is read by its codes:** the codes in use are folded into a set from the codes' buffer and only their strings read, each copied out of its chunk; any other column is folded into a set (`Table.fold_column/4`). No per-row list is built.
+
+```test:managers-evict
+under a budget, uncovered chunks are evicted oldest uncovered first, weighted by their re-read cost, until the holding fits, covered chunks and the open chunk never; an evicted chunk is dropped from the next publication and read again when a reader covers it, counted in info; for generated subscriptions, moves, reads and budgets, once every read is answered every subscription's window from the publications equals a direct fetch; a bad budget is its fault
+```
+
+```test:managers-distinct
+for generated holdings of number, text and category fields with missing values and windows, distinct/3 equals the distinct values of a direct fetch of the window; a window not held names its slots; an unknown field is its fault; over a dictionary column of 50,000 rows it allocates fewer words than the rows
 ```
 
 ## 7. Credentials {#sources-credentials}
