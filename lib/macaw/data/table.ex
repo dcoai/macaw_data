@@ -581,6 +581,21 @@ defmodule Macaw.Data.Table do
   @spec trim(t(), non_neg_integer()) :: t()
   defdelegate trim(table, n), to: Reshape
 
+  @doc false
+  # The table without the chunks whose ids `ids` (a `MapSet`) holds, every other view kept
+  # as it is, by id and version: what a holder dropping chunks by id keeps
+  # (`Macaw.Data.Source.Push.drop/2`, spec/01 §6.4.3).
+  @spec without_chunks(t(), MapSet.t()) :: t()
+  def without_chunks(%__MODULE__{size: nil} = table, ids),
+    do: table |> warm() |> without_chunks(ids)
+
+  def without_chunks(%__MODULE__{chunks: views} = table, ids) do
+    kept =
+      Enum.reject(views, fn {chunk, _first, _count} -> MapSet.member?(ids, Chunk.id(chunk)) end)
+
+    %{table | chunks: kept, size: Enum.sum(Enum.map(kept, &elem(&1, 2)))}
+  end
+
   @doc """
   The table in canonical chunks, each whole, packed from its own values and hashed
   (spec/01 §1.1.1): `chunk_rows/0` rows each from the first, the last shorter, for a table

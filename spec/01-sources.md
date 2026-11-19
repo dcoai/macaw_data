@@ -1549,7 +1549,7 @@ a tick with nothing due over ten readers costs a pinned count of reductions
 
 ### 6.4 Source managers {#sources-managers}
 
-**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1) and the read planner (§6.4.2).
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) and the manager, which holds the chunks and publishes them (§6.4.3).
 
 #### 6.4.1 Subscriptions and demand {#sources-managers-demand}
 
@@ -1590,6 +1590,36 @@ for generated needed and held ranges, open bounds included, merge distances, cap
 
 ```test:managers-planner-cost
 for a generated overhead and per-row cost, observations of reads of several row counts fit them back; with one row count or none the starting estimate holds, else a chunk's rows a call; the merge distance is the whole slots one call pays for; bad values are faults
+```
+
+#### 6.4.3 The manager: holding and publishing {#sources-managers-holding}
+
+**`Macaw.Data.Source.Manager` is the manager as a value** (as the monitor is, §6.3): it holds one source's chunks in a `Source.Push` (§4), with the subscriptions and their demand (§6.4.1), and is a **writer only**: it applies every change to its chunks and publishes them, and readers read what it published without calling it. macaw_live runs it in a process, one per source name per host, or per viewer for a source that is not `viewer_independent`.
+
+- **`new(name, description, opts)`** answers `{:ok, manager}` or every fault at once: `resolution:` the resolution its relation is held at (§4.3, `nil` by default), so its chunks are `{name, resolution, slot}` and slotted by `Description.chunk_span/2`; `ref:` the reference of the source's push subscription, a new one by default; `now:` the instant sliding windows are resolved at; `params:` and `viewer:` what every read asks (§2.3), a `viewer:` given to a `viewer_independent` source `{[:viewer], :viewer_independent}`, since it is read as the anonymous viewer. `subscribe/4`, `move/4`, `unsubscribe/2` and `at/2` are `Subscriptions`' (§6.4.1), answering `{:ok, manager}` or their faults.
+- **What it holds is what it knows:** the slot ranges whose rows it holds as the source has them (`held/1`), and no chunk outside them. A source's snapshot (§4.1) holds the slots of its served window, everything for none. A change reaching slots not held (a push into a range never read) is applied and then dropped with the chunks it made, which `Source.Push.drop(push, ids)` answers: the holding without the chunks of those ids, every other kept by id and version, its routing versions and its changed set (§4) moving as a drain's do. A fault about a row it does not hold (`{:retract, :not_held, row}`, `{:retract, :moved, row}` outside the held slots) is no fault of the source and is not reported; `take_errors/1` answers the rest.
+- **`receive(manager, message)`** buffers the source's push messages, `{:ok, manager}`, or `:ignore` for one not under its reference; **`drain(manager, describe)`** applies them as `Source.Push.drain/2` does, at each snapshot judging which slots it holds.
+- **`take(manager)` publishes**: `{publication, manager}`, everything changed since the last take, in a shape an owner puts in ETS for readers to read without calling the manager:
+  - `index`, a `Manager.Index`: the source, a publication `version` counted from 1, the schema, the table's header and the column it is sorted by, the served facts (§3), the slot axis, and `chunks`, `[{slot, id, write_seq}]` in the table's order, each held chunk's slot number (§6.4.1, `nil` for one of rows with no window value or a source demanded whole), its id and its routing version (§1.1.3): the publication `version` at which it was last put, a chunk put only when its contents moved, so `{id, write_seq}` names one content for good, though the holding drop the chunk and lay it again (where a `Push.write_seq/2` count starts again at 1);
+  - `put`, `[{id, write_seq, view}]`, each chunk new or changed since the last take, `view` its `{chunk, first, count}` as the table holds it;
+  - `superseded`, `[{id, write_seq}]`, each version a put replaced; `dropped`, the ids no longer held;
+  - `readers`, the readers whose windows cover a chunk put or dropped (`Subscriptions.covering/2`), so an owner routes the change to exactly them.
+
+  **What it costs** (measured 2026-11-19 on the Elixir path): beyond the holding's drain (§4), a one-row increment costs the manager 235 reductions at 32 chunks and 252 at 1,000, since it judges only the chunks changed since the last take, and every chunk only when the held slots change; a subscribe 161 at both; a publish one walk of the held chunks, 922 and 18,362, the index's entries moved in place unless a chunk came or went. The holding's own drain grows with its chunks (macaw_data#407).
+
+  An owner keying chunks by `{id, write_seq}` keeps every version an index names until no reader holds that index, so a reader reads one consistent version of every chunk it needs.
+- **A reader reads alone:** `Manager.read(index, lookup, request)` answers the reader's window from a published index and `lookup`, a function of `{id, write_seq}` answering the view put under it (`nil` for none, `{:error, {:missing, id, write_seq}}`), never the manager: the chunks whose slots the request's window covers (every chunk for a window of `nil`, or of a source demanded whole) as one table, finished for the request (§2.4) as a source that honors none of it, so its delivery is a direct fetch's finished alike.
+
+```test:managers-integral
+for generated changelogs of a pushing source (snapshots with and without a served window, insertions in order and late, retractions, range replacements) drained at any point, and generated subscriptions, moves and unsubscriptions, every subscription's window read from the manager's publications alone by read/3 equals a direct fetch of that window, finished alike; no chunk outside the held slots is published, and drop/2 keeps every other chunk by id and version
+```
+
+```test:managers-publish
+a publication puts exactly the chunks changed since the last take, at their routing versions, supersedes the versions it replaced, drops the ids no longer held, and names exactly the readers whose windows cover a chunk put or dropped; a take with nothing changed puts nothing; new/3's faults
+```
+
+```test:managers-holding-cost
+beyond its holding's own drain, a one-row increment costs the manager the same at 1,000 chunks as at 32, under 1,000 reductions, and a subscribe the same; a publish of it walks the held chunks once, at most 25 reductions a chunk over 2,000
 ```
 
 ## 7. Credentials {#sources-credentials}

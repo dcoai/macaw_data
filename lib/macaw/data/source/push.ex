@@ -554,6 +554,45 @@ defmodule Macaw.Data.Source.Push do
     end
   end
 
+  @doc """
+  The holding without the chunks of the ids in `ids`, for a holder that holds only part of
+  a source's slots (a source manager, spec/01 §6.4.3): every other chunk kept as it is, by
+  id and version. The chunks dropped are in `changed/1`'s `dropped` until the next drain,
+  as a trim's are, and have no routing version; the identity index is built again by the
+  next drain that retracts. An id not held is no fault.
+
+      iex> alias Macaw.Data.Source.Push
+      iex> push = Push.new!(:ticks, make_ref())
+      iex> Push.drop(push, [{:ticks, 1, 0}]) == push
+      true
+  """
+  @spec drop(t(), [term()]) :: t()
+  def drop(%__MODULE__{held: nil} = push, _ids), do: push
+
+  def drop(%__MODULE__{held: %Delivery{rows: table} = held} = push, ids) do
+    wanted = MapSet.new(ids)
+
+    case for {chunk, _first, _count} <- Table.chunks(table),
+             MapSet.member?(wanted, Chunk.id(chunk)),
+             uniq: true,
+             do: {Chunk.id(chunk), Chunk.version(chunk)} do
+      [] ->
+        push
+
+      gone ->
+        dropped = Enum.map(gone, &elem(&1, 0))
+        push = noted(push, %{changed: [], dropped: dropped, before: gone})
+
+        %{
+          push
+          | held: %{held | rows: Table.without_chunks(table, MapSet.new(dropped))},
+            index: nil,
+            writes: Map.drop(push.writes, dropped),
+            hashing: Map.drop(push.hashing, dropped)
+        }
+    end
+  end
+
   # The extent of a table's window column at the end asked (macaw_data#383): a source's
   # table is held in its window field's order, a missing value last (spec/01 §2.6), so the
   # least is its first run's and the greatest the last run's holding a value, read back

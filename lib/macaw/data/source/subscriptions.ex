@@ -291,6 +291,33 @@ defmodule Macaw.Data.Source.Subscriptions do
 
   def start(%__MODULE__{type: :number, unit: unit}, k), do: k * unit
 
+  @doc false
+  # The slots a window touches (`:outer`, what it demands) or lies wholly over (`:inner`,
+  # what a delivery served for it holds whole), for a source manager (spec/01 §6.4.3): a
+  # slot k holds [k·span, (k + 1)·span), so the inner slots start at or after the window's
+  # start and end at or before its end. A source demanded whole is `{nil, nil}` either way.
+  @spec slots_of(t(), window(), :outer | :inner) :: range()
+  def slots_of(%__MODULE__{} = subs, window, :outer), do: slots(subs, window)
+  def slots_of(%__MODULE__{unit: nil}, _window, :inner), do: {nil, nil}
+  def slots_of(%__MODULE__{}, nil, :inner), do: {nil, nil}
+
+  def slots_of(%__MODULE__{} = subs, [from, to], :inner) do
+    lo = from && ceiling(subs, position(from))
+    hi = to && index(subs, position(to))
+    {lo, hi}
+  end
+
+  @doc false
+  # Whether the source is demanded whole: its chunks have no span.
+  @spec whole?(t()) :: boolean()
+  def whole?(%__MODULE__{unit: unit}), do: unit == nil
+
+  # The first slot starting at or after a position.
+  defp ceiling(%{unit: unit} = subs, p) do
+    k = index(subs, p)
+    if k * unit == p, do: k, else: k + 1
+  end
+
   # -- windows -------------------------------------------------------------------------------
 
   defp checked(subs, reader_faults, window, budget) do
