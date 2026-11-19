@@ -299,7 +299,8 @@ defmodule Macaw.Data.Source.Conformance do
       Pushes.unsubscribed(source, ref, o)
       Pushes.flush(ref)
 
-      Pushes.sequence(handshake, before, fetched, messages, o) ++ pushed
+      Pushes.sequence(handshake, before, fetched, messages, Map.put(o, :sees, description.sees)) ++
+        pushed
     end
   end
 

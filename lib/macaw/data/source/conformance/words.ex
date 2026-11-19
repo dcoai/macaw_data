@@ -301,6 +301,11 @@ defmodule Macaw.Data.Source.Conformance.Words do
         "order and as_of, not #{inspect(ask)}"
 
   def words({:viewers, :two}), do: "viewers: names two viewers, the first and the second"
+
+  def words({:sees, sees, kind, seq}),
+    do:
+      "increment #{seq} #{kind}, but the source declares its pushes see #{inspect(sees)} (sees:)"
+
   def words(other), do: inspect(other)
 
   defp call({:fetch, {:unreadable, %Request{} = request}}),

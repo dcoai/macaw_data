@@ -21,7 +21,13 @@ defmodule Macaw.Data.Source.Description do
   - `chunk_span`: the span of the window field a chunk of the source's table holds
     (spec/01 §1.1.3), declared because the source knows its rate: a positive `Duration`
     of fixed length over a `:time` window field, a positive number over a `:number` one;
-    `nil` by default, derived from the resolution by `chunk_span/2`.
+    `nil` by default, derived from the resolution by `chunk_span/2`;
+  - `sees`: what its pushes or its change detector observe, `:inserts`,
+    `[:inserts, :updates]` or `:all` (deletions too), so a refresh at the leading edge is
+    trusted only as far as it says (spec/01 §2.1, `sees?/2`); `nil` by default, no claim;
+  - `cost`: a starting estimate for the read planner, `%{call: overhead, row: per_row}`
+    (`Macaw.Data.Source.Planner.Cost`); `nil` by default, measured from the first reads;
+  - `chunking`: reserved for an unordered source's partition key; `nil` only.
 
   `new/1` builds one and reports every fault at once.
   """
@@ -50,8 +56,14 @@ defmodule Macaw.Data.Source.Description do
     viewer_independent: false,
     lateness: nil,
     idle_after: nil,
-    chunk_span: nil
+    chunk_span: nil,
+    sees: nil,
+    cost: nil,
+    chunking: nil
   ]
+
+  @typedoc "What a source's pushes or detector observe (spec/01 §2.1)."
+  @type sees :: :inserts | [:inserts | :updates] | :all
 
   @typedoc "A capability a source may honor."
   @type capability :: :window | :box | :region | :latest | :order | :budget | :push | :as_of
@@ -63,10 +75,30 @@ defmodule Macaw.Data.Source.Description do
           viewer_independent: boolean(),
           lateness: Duration.t() | number() | nil,
           idle_after: pos_integer() | nil,
-          chunk_span: Duration.t() | number() | nil
+          chunk_span: Duration.t() | number() | nil,
+          sees: sees() | nil,
+          cost: %{call: number(), row: number()} | nil,
+          chunking: nil
         }
 
+  @doc """
+  Whether the source declares its pushes or detector see changes of `kind`, `:inserts`,
+  `:updates` or `:deletes` (spec/01 §2.1): exactly as `sees` declares, and none under no
+  claim.
+
+      iex> alias Macaw.Data.{Schema, Source.Description}
+      iex> d = Description.new!(schema: Schema.new!(%{v: %{type: :number}}), sees: [:inserts, :updates])
+      iex> {Description.sees?(d, :updates), Description.sees?(d, :deletes)}
+      {true, false}
+  """
+  @spec sees?(t(), :inserts | :updates | :deletes) :: boolean()
+  def sees?(%__MODULE__{sees: :all}, kind), do: kind in [:inserts, :updates, :deletes]
+  def sees?(%__MODULE__{sees: :inserts}, kind), do: kind == :inserts
+  def sees?(%__MODULE__{sees: kinds}, kind) when is_list(kinds), do: kind in kinds
+  def sees?(%__MODULE__{}, _kind), do: false
+
   @doc "The capabilities, in the order spec/01 §2.1 lists them."
+
   @spec capabilities() :: [capability(), ...]
   def capabilities, do: @capabilities
 
@@ -91,7 +123,7 @@ defmodule Macaw.Data.Source.Description do
           span_faults(Map.get(given, :chunk_span), Map.get(given, :schema))
 
       case Enum.sort_by(faults, &elem(&1, 0)) do
-        [] -> {:ok, struct!(__MODULE__, given)}
+        [] -> {:ok, given |> declared() |> then(&struct!(__MODULE__, &1))}
         faults -> {:error, faults}
       end
     end
@@ -148,7 +180,51 @@ defmodule Macaw.Data.Source.Description do
   defp field(:idle_after, nil), do: []
   defp field(:idle_after, ms) when is_integer(ms) and ms > 0, do: []
   defp field(:idle_after, _), do: [{[:idle_after], {:type, :pos_integer}}]
+
+  defp field(:sees, sees) do
+    if sees == nil or sees in [:inserts, :all] or seen(sees) == [:inserts, :updates],
+      do: [],
+      else: [{[:sees], {:type, :sees}}]
+  end
+
+  defp field(:cost, nil), do: []
+
+  defp field(:cost, cost) do
+    case cost(cost) do
+      {:ok, _cost} -> []
+      :error -> [{[:cost], {:type, :cost}}]
+    end
+  end
+
+  defp field(:chunking, nil), do: []
+  defp field(:chunking, _), do: [{[:chunking], :reserved}]
   defp field(key, _), do: [{[key], :unknown_key}]
+
+  defp seen(sees) when is_list(sees), do: Enum.sort(sees)
+  defp seen(_sees), do: nil
+
+  # A starting cost as a map of its two non-negative numbers.
+  defp cost(cost) when is_list(cost) or (is_map(cost) and not is_struct(cost)) do
+    with {:ok, given} <- Macaw.Data.Options.fields(cost),
+         %{call: call, row: row} when map_size(given) == 2 <- given,
+         true <- is_number(call) and call >= 0 and is_number(row) and row >= 0 do
+      {:ok, %{call: call, row: row}}
+    else
+      _other -> :error
+    end
+  end
+
+  defp cost(_cost), do: :error
+
+  # The declarations held in one spelling: `sees` as its list in order, `cost` as a map.
+  defp declared(given) do
+    given
+    |> Map.update(:sees, nil, fn sees -> if is_list(sees), do: seen(sees), else: sees end)
+    |> Map.update(:cost, nil, fn
+      nil -> nil
+      cost -> with {:ok, cost} <- cost(cost), do: cost
+    end)
+  end
 
   # A hard bound in the window field's terms: a `Duration` back from a time, a
   # non-negative number back from a number (spec/01 §4.4).

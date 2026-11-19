@@ -158,12 +158,61 @@ defmodule Macaw.Data.Source.Conformance.Pushes do
       state.faults ++
         numbering ++
         resolution(state.held, delivery.served.resolution) ++
-        pushed_delivery(delivery, state.known, o)
+        pushed_delivery(delivery, state.known, o) ++
+        seen(delivery, state.known, Map.get(o, :sees), seq)
 
     %{state | next: next_after(seq, state.next), faults: faults, delivered?: true}
   end
 
   defp message(other, state, _o), do: %{state | faults: state.faults ++ [{:not_a_message, other}]}
+
+  # The kinds of change an increment shows beyond what the description's `sees` declares
+  # (spec/01 §2.1, §9): a retraction whose identity the same increment inserts again is an
+  # update, any other a deletion; a replacement naming its identities and giving a row of
+  # each an update, any other a deletion. No `sees`, no claim.
+  defp seen(_delivery, _known, nil, _seq), do: []
+
+  defp seen(%Delivery{} = delivery, known, sees, seq) do
+    description = %Macaw.Data.Source.Description{schema: nil, sees: sees}
+    shown = kinds(delivery, Map.get(known, delivery.schema))
+
+    for kind <- [:updates, :deletes],
+        kind in shown,
+        not Macaw.Data.Source.Description.sees?(description, kind),
+        do: {:sees, sees, kind, seq}
+  end
+
+  defp kinds(delivery, schema) do
+    identity = fn row -> schema && Schema.identity(schema, row) end
+
+    rows =
+      case Delivery.named_rows(delivery) do
+        {:ok, rows} -> rows
+        _unread -> []
+      end
+
+    inserted =
+      (rows ++ Enum.flat_map(delivery.replace, & &1.rows))
+      |> Enum.map(identity)
+      |> MapSet.new()
+
+    retractions =
+      for row <- delivery.retracted do
+        id = identity.(row)
+        if id != nil and MapSet.member?(inserted, id), do: :updates, else: :deletes
+      end
+
+    replacements =
+      for %{identities: ids, rows: given} <- delivery.replace do
+        held = MapSet.new(given, identity)
+
+        if is_list(ids) and Enum.all?(ids, &MapSet.member?(held, &1)),
+          do: :updates,
+          else: :deletes
+      end
+
+    retractions ++ replacements
+  end
 
   # The first snapshot's resolution is the subscription's; a later one changes nothing.
   defp held(%{held: nil} = state, resolution), do: %{state | held: {:held, resolution}}
