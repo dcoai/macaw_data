@@ -248,6 +248,21 @@ defmodule Macaw.Data.Source.Push do
     do: %{push | pending: [{:snapshot, delivery} | push.pending]}
 
   @doc """
+  A change the holder applies itself (a source manager's read, spec/01 §6.4.4): an
+  increment's changes, buffered as a received increment is, and taken by the next drain
+  at the position held when the drain reaches it, numbering nothing. It is judged and
+  applied as an increment is, and counts in `drained/1` when applied with no fault.
+
+      iex> alias Macaw.Data.Source.Push
+      iex> push = Push.new!(:ticks, make_ref())
+      iex> Push.pending?(Push.change(push, Macaw.Data.Delivery.new!([])))
+      true
+  """
+  @spec change(t(), Delivery.t()) :: t()
+  def change(%__MODULE__{} = push, %Delivery{} = delivery),
+    do: %{push | pending: [{:change, delivery} | push.pending]}
+
+  @doc """
   Everything buffered applied, in the order received: one drain per pulse, whatever the
   push rate. Increments apply by their numbers, a snapshot hands off by its position
   (spec/01 §4.1). A delivery naming a version the cache lacks is resolved through
@@ -850,6 +865,11 @@ defmodule Macaw.Data.Source.Push do
         fault(push, reason)
     end
   end
+
+  # A change the holder applies itself (`change/2`): at the position held, numbering
+  # nothing.
+  defp take(%{position: held} = push, {:change, delivery}, describe),
+    do: push |> apply_increment(held, delivery, describe) |> advance(describe)
 
   defp take(%{position: held} = push, {:increment, seq, _delivery}, _describe) when seq <= held,
     do: ignore(push, :repeat)

@@ -23,7 +23,19 @@ defmodule Macaw.Data.Source.Manager do
 
   alias Macaw.Data.{Delivery, Schema, Table, Window}
   alias Macaw.Data.Schema.Cache
-  alias Macaw.Data.Source.{Description, Finish, Push, Ranges, Request, Subscriptions}
+
+  alias Macaw.Data.Source.{
+    Change,
+    Description,
+    Finish,
+    Planner,
+    Push,
+    Ranges,
+    Request,
+    Subscriptions
+  }
+
+  alias Macaw.Data.Source.Planner.Cost
   alias Macaw.Data.Source.Manager.Index
   alias Macaw.Data.Table.Chunk
 
@@ -40,6 +52,12 @@ defmodule Macaw.Data.Source.Manager do
     held: [],
     unplaced: false,
     inbox: [],
+    answers: [],
+    flight: %{},
+    next_read: 1,
+    stale: [],
+    log: %{},
+    cost: nil,
     touched: MapSet.new(),
     published: %{},
     entries: [],
@@ -108,7 +126,8 @@ defmodule Macaw.Data.Source.Manager do
                cache: Cache.put(%Cache{}, name, schema),
                chunk_span: span,
                lateness: description.lateness
-             ) do
+             ),
+           {:ok, cost} <- Cost.new(Map.to_list(description.cost || %{})) do
         {:ok,
          %__MODULE__{
            name: name,
@@ -119,7 +138,8 @@ defmodule Macaw.Data.Source.Manager do
            subs: subs,
            axis: axis,
            params: opts[:params],
-           viewer: opts[:viewer]
+           viewer: opts[:viewer],
+           cost: cost
          }}
       else
         faults when is_list(faults) -> {:error, Enum.sort_by(faults, &elem(&1, 0))}
@@ -193,15 +213,47 @@ defmodule Macaw.Data.Source.Manager do
   outside what is held are dropped.
   """
   @spec drain(t(), Cache.describe()) :: t()
-  def drain(%__MODULE__{inbox: []} = m, _describe), do: m
+  def drain(%__MODULE__{inbox: [], answers: []} = m, _describe), do: m
 
-  def drain(%__MODULE__{inbox: inbox} = m, describe) do
-    inbox
-    |> Enum.reverse()
-    |> Enum.chunk_by(&snapshot?/1)
-    |> Enum.reduce(%{m | inbox: []}, fn messages, m -> taken(m, messages, describe) end)
+  def drain(%__MODULE__{inbox: inbox, answers: answers} = m, describe) do
+    messages = Enum.reverse(inbox)
+    answers = Enum.reverse(answers)
+    m = %{m | inbox: [], answers: []}
+
+    {m, messages} =
+      if pushing?(m) do
+        answers
+        |> Enum.sort_by(fn {_read, d} -> d.served.position end)
+        |> Enum.reduce({m, messages}, &handoff(&1, &2, describe))
+      else
+        {Enum.reduce(answers, m, fn {read, d}, m -> applied(m, read, d, describe) end), messages}
+      end
+
+    m
+    |> feed(messages, describe)
     |> outside_dropped()
     |> errors_taken()
+    |> logged()
+  end
+
+  # The source's messages applied (`Source.Push.drain/2`), a snapshot by itself so the
+  # slots it holds are judged by whether it was taken; a pushing source's increments kept
+  # while a read is out, for an answer the stream passes.
+  defp feed(m, [], _describe), do: m
+
+  defp feed(m, messages, describe) do
+    log =
+      if pushing?(m),
+        do:
+          Enum.reduce(messages, m.log, fn
+            {:macaw_source, _ref, {:increment, seq, d}}, log -> Map.put(log, seq, d)
+            _message, log -> log
+          end),
+        else: m.log
+
+    messages
+    |> Enum.chunk_by(&snapshot?/1)
+    |> Enum.reduce(%{m | log: log}, fn messages, m -> taken(m, messages, describe) end)
   end
 
   defp snapshot?({:macaw_source, _ref, {:snapshot, _delivery}}), do: true
@@ -327,6 +379,407 @@ defmodule Macaw.Data.Source.Manager do
   def take_errors(%__MODULE__{errors: errors} = m), do: {errors, %{m | errors: []}}
 
   defp schema(%__MODULE__{description: %Description{schema: schema}}), do: schema
+
+  # -- reads (spec/01 §6.4.4) ------------------------------------------------------------------
+
+  @typedoc "A read the owner runs: its id, the slots it covers, and their window."
+  @type read :: %{id: pos_integer(), range: Ranges.range(), window: [term()] | nil}
+
+  @doc """
+  The reads to run now (spec/01 §6.4.4): `{reads, manager}`, the read planner's for the
+  demand, avoiding what is held and fresh and what is in flight, at the measured cost; one
+  whole read for a source that doesn't name `:window` or is demanded whole; a pushing
+  source's read reaching the demand's top open-ended. Each is in flight until answered.
+  """
+  @spec take_reads(t()) :: {[read()], t()}
+  def take_reads(%__MODULE__{} = m) do
+    demand = Subscriptions.demand(m.subs)
+    avoid = Ranges.union(Ranges.subtract(m.held, m.stale), in_flight(m))
+    windows = :window in m.description.supports and not whole?(m.axis)
+
+    {:ok, ranges} =
+      Planner.plan(demand, avoid, cost: m.cost, rows_per_slot: rows_per_slot(m), windows: windows)
+
+    ranges = if pushing?(m), do: open_top(ranges, demand), else: ranges
+    at = Push.position(m.push)
+
+    {reads, m} =
+      Enum.map_reduce(ranges, m, fn range, m ->
+        read = %{id: m.next_read, range: range, window: window(m.axis, range)}
+        flight = Map.put(m.flight, read.id, Map.put(read, :at, at))
+        {read, %{m | next_read: m.next_read + 1, flight: flight}}
+      end)
+
+    {reads, %{m | stale: Ranges.subtract(m.stale, ranges)}}
+  end
+
+  # The slots read and not yet applied: in flight, or answered and waiting for a drain.
+  defp in_flight(m),
+    do:
+      Enum.map(m.flight, fn {_id, read} -> read.range end) ++
+        Enum.map(m.answers, fn {read, _d} -> read.range end)
+
+  # The rows a held slot holds, on average; a chunk's rows before any is held.
+  defp rows_per_slot(m) do
+    case Push.held(m.push) do
+      %Delivery{rows: %Table{} = table} ->
+        case length(Table.chunks(table)) do
+          0 -> Table.chunk_rows()
+          n -> max(Table.size(table) / n, 1)
+        end
+
+      _nothing ->
+        Table.chunk_rows()
+    end
+  end
+
+  # A pushing source's read reaching the demand's top reads everything after its start:
+  # the pushes keep it current.
+  defp open_top([], _demand), do: []
+
+  defp open_top(ranges, demand) do
+    {_lo, top} = List.last(demand)
+
+    case List.last(ranges) do
+      {lo, ^top} -> List.replace_at(ranges, -1, {lo, nil})
+      _other -> ranges
+    end
+  end
+
+  defp window(_axis, {nil, nil}), do: nil
+  defp window(axis, {lo, hi}), do: [Subscriptions.start(axis, lo), Subscriptions.start(axis, hi)]
+
+  @doc """
+  A read's request (spec/01 §2.3) at `now`: its window, the manager's `params:` and
+  `viewer:`, and for a pushing source its subscription, so the answer states its position.
+  """
+  @spec request(t(), read(), DateTime.t()) :: {:ok, Request.t()} | {:error, [fault(), ...]}
+  def request(%__MODULE__{} = m, %{window: window}, now) do
+    Request.new(
+      window: window,
+      params: m.params,
+      viewer: m.viewer,
+      subscription: if(pushing?(m), do: m.ref),
+      now: now
+    )
+  end
+
+  @doc """
+  A read's answer taken (spec/01 §6.4.4): `{:ok, delivery}`, applied at the next drain as
+  a range replacement of the slots the read covered, or `{:error, reason}`, recorded as
+  `{:read, id, reason}`, its slots planned again. `measured:` is what the read cost, in
+  the owner's unit, observed with its rows into the cost model. A pushing source's answer
+  stating no position is `{:read, id, :no_position}`. An id not in flight is
+  `{:error, [{[:read], :unknown}]}`.
+  """
+  @spec answer(t(), pos_integer(), {:ok, Delivery.t()} | {:error, term()}, keyword()) ::
+          {:ok, t()} | {:error, [fault(), ...]}
+  def answer(%__MODULE__{} = m, id, result, opts \\ []) do
+    case Map.pop(m.flight, id) do
+      {nil, _flight} ->
+        {:error, [{[:read], :unknown}]}
+
+      {read, flight} ->
+        m = %{m | flight: flight}
+
+        case result do
+          {:ok, %Delivery{served: %{position: p}}} when not is_integer(p) ->
+            if pushing?(m),
+              do: {:ok, failed(m, read, :no_position)},
+              else: answered(m, read, result, opts)
+
+          {:ok, %Delivery{}} ->
+            answered(m, read, result, opts)
+
+          {:error, reason} ->
+            {:ok, failed(m, read, reason)}
+
+          other ->
+            {:ok, failed(m, read, {:bad_answer, other})}
+        end
+    end
+  end
+
+  defp answered(m, read, {:ok, delivery}, opts) do
+    cost =
+      case Keyword.get(opts, :measured) do
+        measured when is_number(measured) -> Cost.observe(m.cost, rows_of(delivery), measured)
+        _none -> m.cost
+      end
+
+    {:ok, %{m | cost: cost, answers: [{read, delivery} | m.answers]}}
+  end
+
+  defp rows_of(%Delivery{rows: %Table{} = table}), do: Table.size(table)
+  defp rows_of(%Delivery{rows: rows}) when is_list(rows), do: length(rows)
+  defp rows_of(_delivery), do: 0
+
+  # A read that failed: recorded, and its held slots due a read again.
+  defp failed(m, read, reason) do
+    stale = Ranges.union(m.stale, Ranges.intersect([read.range], m.held))
+    %{m | errors: m.errors ++ [{:read, read.id, reason}], stale: stale}
+  end
+
+  # A pushing source's answer handed off by its position (spec/01 §4.1): the messages up
+  # to it applied first; applied there, or waiting for the stream, or, the stream past it,
+  # applied and the increments since replayed cut to its slots.
+  defp handoff({read, %Delivery{served: %{position: p}} = d}, {m, messages}, describe) do
+    {now, later} = Enum.split_with(messages, &(position_of(&1) <= p))
+    m = feed(m, now, describe)
+    at = Push.position(m.push)
+
+    cond do
+      at < p -> {%{m | answers: [{read, d} | m.answers]}, later}
+      at == p -> {applied(m, read, d, describe), later}
+      true -> {m |> applied(read, d, describe) |> replayed(read, p, at, describe), later}
+    end
+  end
+
+  defp position_of({:macaw_source, _ref, {:increment, seq, _d}}), do: seq
+
+  defp position_of({:macaw_source, _ref, {:snapshot, %Delivery{served: %{position: p}}}}),
+    do: p || 0
+
+  defp position_of(_message), do: 0
+
+  # An answer applied as a range replacement of exactly its slots; held once it applies.
+  defp applied(m, read, delivery, describe) do
+    case read_change(m, read, delivery) do
+      {:ok, change} ->
+        push = m.push |> Push.change(change) |> Push.drain(describe)
+        m = touched(%{m | push: push}, push)
+
+        if Push.drained(push) > 0,
+          do: %{
+            m
+            | held: Ranges.union(m.held, [read.range]),
+              unplaced: m.unplaced or read.range == {nil, nil}
+          },
+          else: m
+
+      {:error, faults} ->
+        failed(m, read, {:answer, faults})
+    end
+  end
+
+  defp read_change(m, %{range: range}, %Delivery{} = d) do
+    with {:ok, rows} <- Delivery.named_rows(d) do
+      {from, to} = bounds(m.axis, range)
+
+      Delivery.new([],
+        schema: d.schema,
+        served: [
+          resolution: d.served.resolution,
+          stale: d.served.stale,
+          note: d.served.note,
+          complete_until: claim(m, d.served.complete_until)
+        ],
+        replace: [
+          %{
+            from: from,
+            to: to,
+            identities: nil,
+            rows: Enum.filter(rows, &in_range?(m, &1, range))
+          }
+        ]
+      )
+    end
+  end
+
+  defp bounds(axis, {lo, hi}), do: {Subscriptions.start(axis, lo), Subscriptions.start(axis, hi)}
+
+  # A read's claim kept unless it is behind the one held, which a late answer's may be.
+  defp claim(_m, nil), do: nil
+
+  defp claim(m, claim) do
+    held = held_claim(m)
+
+    if held != nil and Window.comparable?(held, claim) and Window.compare(claim, held) == :lt,
+      do: nil,
+      else: claim
+  end
+
+  defp held_claim(m) do
+    case Push.held(m.push) do
+      %Delivery{served: served} -> served.complete_until
+      nil -> nil
+    end
+  end
+
+  # Whether a row lies in a range of slots.
+  defp in_range?(_m, _row, {nil, nil}), do: true
+
+  defp in_range?(m, row, {lo, hi}) do
+    case value_slot(m, row) do
+      k when is_integer(k) -> (lo == nil or k >= lo) and (hi == nil or k < hi)
+      _none -> false
+    end
+  end
+
+  defp value_slot(m, row) do
+    with field when field != nil <- Schema.window_field(schema(m)),
+         value when value != nil <- Table.get(row, field),
+         true <- Window.time?(value),
+         {k, _next} <- Subscriptions.slots_of(m.axis, [value, value], :outer) do
+      k
+    else
+      _none -> nil
+    end
+  end
+
+  # The increments the stream applied after an answer's position, cut to its slots and
+  # applied again after it.
+  defp replayed(m, %{range: range}, p, at, describe) do
+    push =
+      (p + 1)..at//1
+      |> Enum.flat_map(fn seq -> List.wrap(Map.get(m.log, seq)) end)
+      |> Enum.reduce(m.push, fn d, push ->
+        case clipped(m, d, range) do
+          {:ok, change} -> Push.change(push, change)
+          {:error, _faults} -> push
+        end
+      end)
+      |> Push.drain(describe)
+
+    touched(%{m | push: push}, push)
+  end
+
+  defp clipped(m, %Delivery{} = d, range) do
+    {s, e} = bounds(m.axis, range)
+
+    with {:ok, rows} <- Delivery.named_rows(d) do
+      replace =
+        for r <- d.replace,
+            from <- [Window.latest(r.from, s)],
+            to <- [Window.earliest(r.to, e)],
+            not (from != nil and to != nil and Window.compare(from, to) != :lt),
+            do: %{r | from: from, to: to, rows: Enum.filter(r.rows, &in_range?(m, &1, range))}
+
+      Delivery.new(Enum.filter(rows, &in_range?(m, &1, range)),
+        schema: d.schema,
+        served: [resolution: d.served.resolution, stale: d.served.stale, note: d.served.note],
+        retracted: Enum.filter(d.retracted, &in_range?(m, &1, range)),
+        replace: replace
+      )
+    end
+  end
+
+  # The increments kept only while a read is out or an answer waits, from the oldest's
+  # position on.
+  defp logged(m) do
+    ats =
+      Enum.map(m.flight, fn {_id, read} -> read.at end) ++
+        Enum.map(m.answers, fn {read, _d} -> read.at end)
+
+    case ats do
+      [] -> %{m | log: %{}}
+      ats -> %{m | log: Map.reject(m.log, fn {seq, _d} -> seq <= Enum.min(ats) end)}
+    end
+  end
+
+  defp pushing?(%__MODULE__{description: %Description{supports: supports}}), do: :push in supports
+
+  # -- refresh by kind -------------------------------------------------------------------------
+
+  @doc """
+  What a poll can have changed, due a read (spec/01 §6.4.4): an ordered source's open
+  chunk and later, the open chunk the first slot not settled by its `complete_until`, else
+  the last held; an unordered source whole; each where it is demanded and held or in
+  flight.
+  """
+  @spec poll(t()) :: {:ok, t()}
+  def poll(%__MODULE__{} = m) do
+    target =
+      cond do
+        whole?(m.axis) -> [{nil, nil}]
+        k = open_slot(m) -> [{k, nil}]
+        true -> []
+      end
+
+    {:ok, refreshed(m, Ranges.intersect(target, Subscriptions.demand(m.subs)))}
+  end
+
+  defp open_slot(m) do
+    case held_claim(m) do
+      nil ->
+        case Push.held(m.push) do
+          %Delivery{rows: %Table{} = table} ->
+            table
+            |> Table.chunks()
+            |> Enum.flat_map(fn {chunk, _f, _c} ->
+              case slot(m.axis, Chunk.id(chunk)) do
+                k when is_integer(k) -> [k]
+                _other -> []
+              end
+            end)
+            |> Enum.max(fn -> nil end)
+
+          nil ->
+            nil
+        end
+
+      claim ->
+        if Window.time?(claim),
+          do: elem(Subscriptions.slots_of(m.axis, [claim, claim], :outer), 0)
+    end
+  end
+
+  @doc """
+  A change notice applied (spec/01 §5.1, §6.4.4): exactly what it names due a read, a
+  range's slots, the chunks holding an identity (a whole source, everything), or
+  everything, each where it is held or in flight. A notice for another source changes
+  nothing; a term that is no `Change` is `{:error, [{[:change], {:type, :change}}]}`.
+  """
+  @spec notify(t(), Change.t()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def notify(%__MODULE__{name: name} = m, %Change{source: name, what: what}) do
+    target =
+      case what do
+        :all -> [{nil, nil}]
+        {:range, from, to} -> [Subscriptions.slots_of(m.axis, [from, to], :range)]
+        {:identities, ids} -> identity_slots(m, ids) ++ in_flight(m)
+      end
+
+    {:ok, refreshed(m, target)}
+  end
+
+  def notify(%__MODULE__{} = m, %Change{}), do: {:ok, m}
+  def notify(%__MODULE__{}, _change), do: {:error, [{[:change], {:type, :change}}]}
+
+  # Slots due a read where they are held or in flight.
+  defp refreshed(m, target) do
+    scope = Ranges.union(m.held, in_flight(m))
+    %{m | stale: Ranges.union(m.stale, Ranges.intersect(target, scope))}
+  end
+
+  # The slots of the held chunks holding a row of one of `ids`.
+  defp identity_slots(m, ids) do
+    wanted = MapSet.new(ids)
+
+    case Push.held(m.push) do
+      %Delivery{rows: %Table{} = table} ->
+        header = header(table)
+
+        for {chunk, _first, _count} = view <- Table.chunks(table),
+            {:ok, one} <- [Table.from_chunks(header, [view])],
+            {:ok, rows} <- [Table.rows(one)],
+            Enum.any?(rows, &MapSet.member?(wanted, Schema.identity(schema(m), &1))),
+            do: slot_range(m.axis, Chunk.id(chunk))
+
+      nil ->
+        []
+    end
+  end
+
+  defp slot_range(axis, id) do
+    case slot(axis, id) do
+      k when is_integer(k) -> {k, k + 1}
+      _whole_or_unplaced -> {nil, nil}
+    end
+  end
+
+  @doc "The slots held but due a read: a poll's, a notice's, or a failed read's."
+  @spec stale(t()) :: [Ranges.range()]
+  def stale(%__MODULE__{stale: stale}), do: stale
 
   # -- publishing --------------------------------------------------------------------------------
 

@@ -1549,7 +1549,7 @@ a tick with nothing due over ten readers costs a pinned count of reductions
 
 ### 6.4 Source managers {#sources-managers}
 
-**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) and the manager, which holds the chunks and publishes them (§6.4.3).
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) the manager, which holds the chunks and publishes them (§6.4.3), and its reads and refresh (§6.4.4).
 
 #### 6.4.1 Subscriptions and demand {#sources-managers-demand}
 
@@ -1620,6 +1620,24 @@ a publication puts exactly the chunks changed since the last take, at their rout
 
 ```test:managers-holding-cost
 beyond its holding's own drain, a one-row increment costs the manager the same at 1,000 chunks as at 32, under 1,000 reductions, and a subscribe the same; a publish of it walks the held chunks once, at most 25 reductions a chunk over 2,000
+```
+
+#### 6.4.4 The manager's reads and refresh {#sources-managers-reads}
+
+**Readers never cause queries; the manager reads what its demand lacks.** The reads run off its process, in turns as macaw_live's do, so the value plans them, its owner runs them, and the value takes the answers.
+
+- **`take_reads(manager)`** answers `{reads, manager}`, the reads to run now: the read planner's (§6.4.2) for the demand, avoiding what is held and fresh and what is in flight, at the cost the manager has measured (`Planner.Cost`, the description's `cost:` its starting estimate) and `rows_per_slot:` a chunk's rows; one whole read for a source that doesn't name `:window` or is demanded whole. Each read is `%{id, range, window}`, `window` the range's slots as a request's window (`nil` for everything), and is in flight until answered. **A pushing source's read reaching the top of the demand reads open-ended**, everything after its start, since the pushes keep that current. `request(manager, read, now)` is the read's request: its window, the manager's `params:` and `viewer:`, and for a pushing source its subscription (§2.3), so the answer states its position.
+- **`answer(manager, id, result, opts)`** takes a read's answer: `{:error, reason}` takes it out of flight, recorded as `{:read, id, reason}`, and its slots are planned again; `{:ok, delivery}` is applied at the next drain as a range replacement of exactly the slots it covered (§4.2): its rows in them, the rest dropped, everything held there retracted. `measured:` is what the read cost, observed into the cost model with its rows. An id not in flight is `{:error, [{[:read], :unknown}]}`.
+- **A pushing source's answer hands off by its position** (§4.1): it applies when the holding is at its `served.position`, the increments after it applied after it. One that states no position is `{:read, id, :no_position}`. One the stream has passed is applied and the increments since its position applied again after it, each cut to the answer's slots, so no change is lost or applied twice; for that the manager keeps the increments applied since the oldest read in flight was asked, and no more. An answer ahead of the stream waits for it.
+- **`Source.Push.change(push, delivery)`** is the change a holder applies itself: buffered, and taken by the next drain at the position held, numbering nothing, judged and applied as an increment is.
+- **Refresh by kind.** `poll(manager)` re-reads what a poll can have changed: an ordered source's open chunk and later, its open chunk the first slot not settled (§1.1.4, by `complete_until`), else the last held, so settled chunks keep their ids, versions and routing versions; an unordered source whole, demanded. `notify(manager, change)` refreshes exactly what a `Change` (§5.1) names: a range's slots, the chunks holding an identity (a whole source, everything), or everything held, each where it is held or in flight, so a change during a read is read again after it lands. A notice for another source changes nothing. `stale/1` is the slots held but due a read.
+
+```test:managers-reads
+for generated pulled and pushing sources, changelogs, subscriptions, moves and notices, reads answered late, out of order, failed and asked again, and answers the stream has passed, once every read is answered and drained every subscription's window read from the publications equals a direct fetch of that window; a pushing source's reader whose slots are held reads it at every drain
+```
+
+```test:managers-poll
+a polled ordered source reads only its open chunk and later, its settled chunks keeping their ids, versions and routing versions; an unordered source is read whole; a range notice re-reads only its slots, a notice during a read reads them again after it, an identity notice the chunks holding it, and a notice for another source nothing; a read with no position, an unknown id and a failed read are their faults
 ```
 
 ## 7. Credentials {#sources-credentials}

@@ -1,0 +1,409 @@
+defmodule Macaw.Data.ManagersReadsTest do
+  @moduledoc """
+  The source manager's reads and refresh (macaw_data#405, #397, spec/01 §6.4.4): for pulled
+  and pushing sources, generated changelogs, subscriptions, moves and notices, reads
+  answered late, out of order or failed, and answers the stream has passed, every
+  subscription's window read from the publications equals a direct fetch once every read
+  is answered; a poll reads only an ordered source's open chunk and later.
+  """
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  alias Macaw.Data.{Delivery, Schema, Table}
+
+  alias Macaw.Data.Source.{
+    Change,
+    Description,
+    Finish,
+    Manager,
+    Push,
+    Ranges,
+    Request,
+    Subscriptions
+  }
+
+  @t0 ~U[2026-01-01 00:00:00Z]
+  @span 10
+
+  defp schema,
+    do:
+      Schema.new!(%{
+        "t" => %{type: :number, window: true},
+        "id" => %{type: :number, identity: true},
+        "v" => %{type: :number}
+      })
+
+  defp description(pushing?, extra) do
+    supports = if pushing?, do: [:push, :window], else: [:window]
+    Description.new!([schema: schema(), supports: supports, chunk_span: @span] ++ extra)
+  end
+
+  defp describe(_name), do: {:error, :described}
+  defp row(id, t), do: %{"t" => t, "id" => id, "v" => rem(id * 7, 13)}
+  defp version, do: Schema.version(schema())
+
+  defp within?(_t, nil), do: true
+  defp within?(t, [a, b]), do: (a == nil or t >= a) and (b == nil or t <= b)
+
+  defp normal(rows) do
+    rows
+    |> Enum.map(fn row -> Map.new(row, fn {k, v} -> {to_string(k), v} end) end)
+    |> Enum.sort_by(&{&1["t"], &1["id"]})
+  end
+
+  defp request(window), do: Request.new!(window: window, now: @t0)
+
+  defp direct(truth, window) do
+    d = Delivery.new!(truth, schema: version(), served: [resolution: 1])
+    {:ok, finished} = Finish.finish(d, %Description{schema: schema()}, request(window))
+    normal(finished.rows)
+  end
+
+  defp published(w, window) do
+    {:ok, delivery} = Manager.read(w.index, &Map.get(w.store, &1), request(window))
+    normal(Table.rows!(delivery.rows))
+  end
+
+  # -- the world -------------------------------------------------------------------------------
+
+  defp world(pushing?, initial, extra \\ []) do
+    ref = make_ref()
+    {:ok, m} = Manager.new(:svc, description(pushing?, extra), resolution: 1, ref: ref)
+    m = if pushing?, do: elem(Manager.receive(m, Push.schema_message(ref, schema())), 1), else: m
+    truth = for {t, i} <- Enum.with_index(initial), do: row(i, t)
+
+    %{
+      pushing?: pushing?,
+      ref: ref,
+      m: m,
+      truth: truth,
+      seq: 0,
+      next_id: 10_000,
+      store: %{},
+      index: nil,
+      flight: %{},
+      computed: %{}
+    }
+  end
+
+  # The source's answer to a read now: the truth in its window, at its position.
+  defp answer_now(w, read) do
+    rows = Enum.filter(w.truth, &within?(&1["t"], read.window))
+    served = if w.pushing?, do: [resolution: 1, position: w.seq], else: [resolution: 1]
+    Delivery.new!(rows, schema: version(), served: served)
+  end
+
+  # A change to the truth: pushed as an increment, or announced by a notice of its range.
+  defp changed(w, delivery, {from, to}) do
+    if w.pushing? do
+      seq = w.seq + 1
+      {:ok, m} = Manager.receive(w.m, Push.increment_message(w.ref, seq, delivery))
+      %{w | m: m, seq: seq}
+    else
+      {:ok, m} = Manager.notify(w.m, Change.range(:svc, from, to))
+      %{w | m: m}
+    end
+  end
+
+  defp pick(map, n),
+    do: map |> Map.keys() |> Enum.sort() |> then(&Enum.at(&1, rem(n, length(&1))))
+
+  defp step(w, {:insert, ts}) do
+    rows = for {t, i} <- Enum.with_index(ts), do: row(w.next_id + i, t)
+    d = Delivery.new!(rows, schema: version(), served: [resolution: 1])
+    w = changed(w, d, {Enum.min(ts), Enum.max(ts) + 1})
+    %{w | truth: w.truth ++ rows, next_id: w.next_id + length(ts)}
+  end
+
+  defp step(%{truth: []} = w, {:retract, _n}), do: w
+
+  defp step(w, {:retract, n}) do
+    gone = Enum.at(w.truth, rem(n, length(w.truth)))
+
+    d =
+      Delivery.new!([],
+        schema: version(),
+        served: [resolution: 1],
+        retracted: [Map.take(gone, ["id", "t"])]
+      )
+
+    w = changed(w, d, {gone["t"], gone["t"] + 1})
+    %{w | truth: w.truth -- [gone]}
+  end
+
+  defp step(w, {:replace, f, t, ats}) do
+    rows = for {at, i} <- Enum.with_index(ats), do: row(w.next_id + i, at)
+
+    d =
+      Delivery.new!([],
+        schema: version(),
+        served: [resolution: 1],
+        replace: [%{from: f, to: t, identities: nil, rows: rows}]
+      )
+
+    w = changed(w, d, {f, t})
+    kept = Enum.reject(w.truth, &(&1["t"] >= f and &1["t"] < t))
+    %{w | truth: kept ++ rows, next_id: w.next_id + length(ats)}
+  end
+
+  defp step(w, :plan) do
+    {reads, m} = Manager.take_reads(w.m)
+    %{w | m: m, flight: Enum.reduce(reads, w.flight, &Map.put(&2, &1.id, &1))}
+  end
+
+  defp step(%{flight: flight} = w, {kind, _n})
+       when kind in [:answer, :fail, :compute] and map_size(flight) == 0,
+       do: w
+
+  defp step(w, {:answer, n}) do
+    id = pick(w.flight, n)
+    {:ok, m} = Manager.answer(w.m, id, {:ok, answer_now(w, w.flight[id])}, measured: 100)
+    %{w | m: m, flight: Map.delete(w.flight, id)}
+  end
+
+  defp step(w, {:fail, n}) do
+    id = pick(w.flight, n)
+    {:ok, m} = Manager.answer(w.m, id, {:error, :down})
+    %{w | m: m, flight: Map.delete(w.flight, id)}
+  end
+
+  # The source answers now; the answer arrives later.
+  defp step(w, {:compute, n}) do
+    id = pick(w.flight, n)
+
+    %{
+      w
+      | computed: Map.put(w.computed, id, answer_now(w, w.flight[id])),
+        flight: Map.delete(w.flight, id)
+    }
+  end
+
+  defp step(%{computed: computed} = w, {:deliver, _n}) when map_size(computed) == 0, do: w
+
+  defp step(w, {:deliver, n}) do
+    id = pick(w.computed, n)
+    {:ok, m} = Manager.answer(w.m, id, {:ok, w.computed[id]})
+    %{w | m: m, computed: Map.delete(w.computed, id)}
+  end
+
+  defp step(w, :poll) do
+    {:ok, m} = Manager.poll(w.m)
+    %{w | m: m}
+  end
+
+  defp step(w, :drain) do
+    m = Manager.drain(w.m, &describe/1)
+    {pub, m} = Manager.take(m)
+
+    store =
+      Enum.reduce(pub.put, w.store, fn {id, seq, view}, s -> Map.put(s, {id, seq}, view) end)
+
+    w = Map.merge(w, %{m: m, store: Map.drop(store, pub.superseded), index: pub.index})
+    if w.pushing?, do: check_held!(w), else: w
+  end
+
+  defp step(w, {:subscribe, r, window}), do: subscribed(w, Manager.subscribe(w.m, r, window, nil))
+  defp step(w, {:move, r, window}), do: subscribed(w, Manager.move(w.m, r, window, nil))
+  defp step(w, {:unsubscribe, r}), do: subscribed(w, Manager.unsubscribe(w.m, r))
+
+  defp subscribed(w, {:ok, m}), do: %{w | m: m}
+  defp subscribed(w, {:error, _faults}), do: w
+
+  # A pushing source's held, fresh readers read the truth at every drain.
+  defp check_held!(w) do
+    subs = Manager.subscriptions(w.m)
+    fresh = Ranges.subtract(Manager.held(w.m), Manager.stale(w.m))
+
+    for r <- Subscriptions.readers(subs),
+        window <- [Subscriptions.window(subs, r)],
+        Ranges.covers?(fresh, Subscriptions.range(subs, r)),
+        window != nil or Manager.held(w.m) == [{nil, nil}] do
+      assert published(w, window) == direct(w.truth, window),
+             "held reader #{inspect(r)} #{inspect(window)}"
+    end
+
+    w
+  end
+
+  # Every computed answer delivered, then reads planned and answered at once until none is
+  # planned: every reader reads the truth.
+  defp settle(w, rounds \\ 0) do
+    w = Enum.reduce(Map.keys(w.computed), w, fn _id, w -> step(w, {:deliver, 0}) end)
+    w = Enum.reduce(Map.keys(w.flight), w, fn _id, w -> step(w, {:answer, 0}) end)
+    w = step(w, :drain)
+    {reads, m} = Manager.take_reads(w.m)
+    w = %{w | m: m, flight: Map.new(reads, &{&1.id, &1})}
+
+    cond do
+      reads != [] and rounds < 6 ->
+        settle(w, rounds + 1)
+
+      true ->
+        assert reads == [], "still reading after #{rounds} rounds: #{inspect(reads)}"
+        w
+    end
+  end
+
+  defp t_gen, do: integer(0..99)
+
+  defp window_gen do
+    one_of([
+      constant(nil),
+      map({t_gen(), integer(0..40)}, fn {a, n} -> [a, a + n] end),
+      map(t_gen(), &[&1, nil]),
+      map(t_gen(), &[nil, &1])
+    ])
+  end
+
+  defp op_gen do
+    frequency([
+      {3, map(list_of(t_gen(), min_length: 1, max_length: 3), &{:insert, &1})},
+      {2, map(integer(0..1_000), &{:retract, &1})},
+      {1,
+       map({t_gen(), integer(1..25), list_of(integer(0..24), max_length: 3)}, fn {f, n, at} ->
+         {:replace, f, f + n, Enum.map(at, &(f + rem(&1, n)))}
+       end)},
+      {3, constant(:plan)},
+      {2, map(integer(0..100), &{:answer, &1})},
+      {1, map(integer(0..100), &{:fail, &1})},
+      {2, map(integer(0..100), &{:compute, &1})},
+      {2, map(integer(0..100), &{:deliver, &1})},
+      {1, constant(:poll)},
+      {3, constant(:drain)},
+      {2, map({integer(0..3), window_gen()}, fn {r, wd} -> {:subscribe, r, wd} end)},
+      {2, map({integer(0..3), window_gen()}, fn {r, wd} -> {:move, r, wd} end)},
+      {1, map(integer(0..3), &{:unsubscribe, &1})}
+    ])
+  end
+
+  @tag verifies: ["managers-reads", "sources-managers-reads"]
+  property "once every read is answered, every subscription's window from the publications equals a direct fetch" do
+    check all(
+            pushing? <- boolean(),
+            initial <- list_of(t_gen(), max_length: 30),
+            ops <- list_of(op_gen(), max_length: 50)
+          ) do
+      w = Enum.reduce(ops, world(pushing?, initial), &step(&2, &1))
+      w = step(w, {:subscribe, :all, nil})
+      w = settle(w)
+      subs = Manager.subscriptions(w.m)
+
+      for r <- Subscriptions.readers(subs), window <- [Subscriptions.window(subs, r)] do
+        assert published(w, window) == direct(w.truth, window),
+               "#{if pushing?, do: "pushing", else: "pulled"} reader #{inspect(r)} #{inspect(window)}"
+      end
+    end
+  end
+
+  # -- poll and notices --------------------------------------------------------------------------
+
+  defp read_all(w) do
+    {reads, m} = Manager.take_reads(w.m)
+    w = %{w | m: m, flight: Map.new(reads, &{&1.id, &1})}
+    w = Enum.reduce(reads, w, fn _r, w -> step(w, {:answer, 0}) end)
+    {reads, step(w, :drain)}
+  end
+
+  @tag verifies: ["managers-poll", "sources-managers-reads"]
+  test "a poll reads only an ordered source's open chunk and later, settled chunks kept as they were" do
+    w = world(false, Enum.to_list(0..59))
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, nil], nil)
+    {[read], w} = read_all(%{w | m: m})
+    assert read.range == {0, nil}
+    before = Map.new(w.index.chunks, fn {k, id, seq} -> {k, {id, seq}} end)
+    views = Map.new(w.index.chunks, fn {k, id, seq} -> {k, Map.fetch!(w.store, {id, seq})} end)
+
+    # No claim: the last held chunk is the open one.
+    {:ok, m} = Manager.poll(w.m)
+    assert Manager.stale(m) == [{5, nil}]
+    w = step(%{w | m: m}, {:insert, [57]})
+    {[read], w} = read_all(w)
+    assert read.range == {5, nil}
+
+    after_ = Map.new(w.index.chunks, fn {k, id, seq} -> {k, {id, seq}} end)
+    for k <- 0..4, do: assert(after_[k] == before[k])
+    for k <- 0..4, {id, seq} = after_[k], do: assert(Map.fetch!(w.store, {id, seq}) == views[k])
+    assert after_[5] != before[5]
+    assert published(w, nil) == direct(w.truth, nil)
+  end
+
+  @tag verifies: ["managers-poll", "sources-managers-reads"]
+  test "a source's settled claim moves the open chunk; an unordered source is read whole" do
+    w = world(false, Enum.to_list(0..59))
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, nil], nil)
+    w = %{w | m: m}
+    {reads, m} = Manager.take_reads(w.m)
+    [read] = reads
+
+    claimed =
+      Delivery.new!(Enum.filter(w.truth, &within?(&1["t"], read.window)),
+        schema: version(),
+        served: [resolution: 1, complete_until: 30]
+      )
+
+    {:ok, m} = Manager.answer(m, read.id, {:ok, claimed})
+    m = Manager.drain(m, &describe/1)
+    {:ok, m} = Manager.poll(m)
+    assert Manager.stale(m) == [{3, nil}]
+
+    {:ok, whole} =
+      Manager.new(:svc, Description.new!(schema: Schema.new!(%{"v" => %{type: :number}})),
+        resolution: 1
+      )
+
+    {:ok, whole} = Manager.subscribe(whole, :a, nil, nil)
+    {[%{range: {nil, nil}, window: nil}], whole} = Manager.take_reads(whole)
+    {:ok, whole} = Manager.poll(whole)
+    assert {[], _} = Manager.take_reads(whole)
+  end
+
+  @tag verifies: ["managers-poll", "sources-managers-reads"]
+  test "a notice refreshes exactly what it names, again after a read it lands during" do
+    # A call as cheap as a row: no two slots' reads merge.
+    w = world(false, Enum.to_list(0..59), cost: [call: 1, row: 1])
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, 59], nil)
+    {_reads, w} = read_all(%{w | m: m})
+
+    {:ok, m} = Manager.notify(w.m, Change.range(:svc, 20, 30))
+    assert Manager.stale(m) == [{2, 3}]
+    {:ok, m} = Manager.notify(m, Change.range(:other, 0, 60))
+    assert Manager.stale(m) == [{2, 3}]
+    {:ok, m} = Manager.notify(m, Change.identities(:svc, [45]))
+    assert Manager.stale(m) == [{2, 3}, {4, 5}]
+
+    # A notice landing while the read is out: read again once it lands.
+    {[r1, r2], m} = Manager.take_reads(m)
+    assert {r1.range, r2.range} == {{2, 3}, {4, 5}}
+    {:ok, m} = Manager.notify(m, Change.range(:svc, 22, 23))
+    w = %{w | m: m, flight: %{r1.id => r1, r2.id => r2}}
+    w = w |> step({:answer, 0}) |> step({:answer, 0}) |> step(:drain)
+    assert Manager.stale(w.m) == [{2, 3}]
+    {[again], _m} = Manager.take_reads(w.m)
+    assert again.range == {2, 3}
+
+    {:ok, m} = Manager.notify(w.m, Change.all(:svc))
+    assert Manager.stale(m) == [{0, 6}]
+    assert Manager.notify(m, :soon) == {:error, [{[:change], {:type, :change}}]}
+  end
+
+  @tag verifies: ["managers-poll", "sources-managers-reads"]
+  test "a read with no position, an unknown id and a failed read are their faults" do
+    w = world(true, [1, 2, 3])
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, 9], nil)
+    {[read], m} = Manager.take_reads(m)
+    assert read.range == {0, nil}
+    {:ok, request} = Manager.request(m, read, @t0)
+    assert request.subscription == w.ref and request.window == [0, nil]
+
+    assert Manager.answer(m, :nope, {:error, :x}) == {:error, [{[:read], :unknown}]}
+    unpositioned = Delivery.new!([], schema: version(), served: [resolution: 1])
+    {:ok, m} = Manager.answer(m, read.id, {:ok, unpositioned})
+    {errors, m} = Manager.take_errors(m)
+    assert errors == [{:read, read.id, :no_position}]
+
+    {[again], m} = Manager.take_reads(m)
+    {:ok, m} = Manager.answer(m, again.id, {:error, :down})
+    {errors, _m} = Manager.take_errors(m)
+    assert errors == [{:read, again.id, :down}]
+  end
+end

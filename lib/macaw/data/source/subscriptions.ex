@@ -296,7 +296,7 @@ defmodule Macaw.Data.Source.Subscriptions do
   # what a delivery served for it holds whole), for a source manager (spec/01 §6.4.3): a
   # slot k holds [k·span, (k + 1)·span), so the inner slots start at or after the window's
   # start and end at or before its end. A source demanded whole is `{nil, nil}` either way.
-  @spec slots_of(t(), window(), :outer | :inner) :: range()
+  @spec slots_of(t(), window(), :outer | :inner | :range) :: range()
   def slots_of(%__MODULE__{} = subs, window, :outer), do: slots(subs, window)
   def slots_of(%__MODULE__{unit: nil}, _window, :inner), do: {nil, nil}
   def slots_of(%__MODULE__{}, nil, :inner), do: {nil, nil}
@@ -304,6 +304,17 @@ defmodule Macaw.Data.Source.Subscriptions do
   def slots_of(%__MODULE__{} = subs, [from, to], :inner) do
     lo = from && ceiling(subs, position(from))
     hi = to && index(subs, position(to))
+    {lo, hi}
+  end
+
+  # The slots a half-open range [from, to) of the window field touches, as a change
+  # notice names one (spec/01 §5.1): from the slot `from` lies in up to the first slot at
+  # or after `to`.
+  def slots_of(%__MODULE__{unit: nil}, _range, :range), do: {nil, nil}
+
+  def slots_of(%__MODULE__{} = subs, [from, to], :range) do
+    lo = from && index(subs, position(from))
+    hi = to && ceiling(subs, position(to))
     {lo, hi}
   end
 
