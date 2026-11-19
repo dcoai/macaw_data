@@ -1451,6 +1451,22 @@ a change of any age is accepted without lateness; past a declared bound a row is
 served holds complete_until, a time or a number, nil by default; any other value is refused
 ```
 
+### 4.5 Change detectors {#sources-detectors}
+
+**A source with no change events of its own is given them by a detector** (dco-tek/macaw/macaw#108): a value that polls something cheap and answers change notices (§5.1) for what moved, which a source manager applies as refreshes of exactly that (§6.4.4). A plain SQL table, a directory of files, a log with change times: each can be detected without being re-read.
+
+- **`Macaw.Data.Source.Detector` is the behavior:** `init(source, context, opts)` answers `{:ok, state}` or `{:error, reason}`; `detect(state, ranges)` polls for the slot ranges watched (§6.4.1, a manager's held slots) and answers `{:ok, notices, state}`, or `{:error, reason, state}` with nothing lost; `sees(state)` what it observes, as a description's `sees` (§2.1), so a refresh is trusted only as far as it says. `Detector.new(module, source, context, opts)`, `detect/2` and `sees/1` dispatch to a module of it, a module that is none `{:error, :not_a_detector}`. It is not a process; macaw_live runs detectors.
+- **Watermarks per slot.** An adapter implementing `Macaw.Data.Source.Detector.Watermarks` answers `watermarks(source, windows, context)`: for each window `[from, to)` of its window field (either end `nil` for open) a row count and a change marker (`max(updated_at)`, a version column, a checksum the adapter can compute), `{:ok, [{window, %{count: count, marker: marker}}]}`, or `{:ok, :unknown}` when it can't tell.
+- **The generic detector,** `Macaw.Data.Source.Detector.Watermark`, watches such an adapter: `opts` its source's `name:`, the slot `axis:` (`Subscriptions.new/1`'s value for the holding's type and span) and `sees:` (`:all` by default, since a count sees deletions). It asks one window per watched slot, aligned to the holding's slots, since a replacement of exactly a slot costs a third of one straddling two (§4.2), and one per open-ended range. A slot whose count or marker moved is a range notice, runs of them merged into one; a slot seen for the first time is one too, since what was read before its first watermark may already have moved; a slot no longer watched is forgotten. `:unknown`, or a window the answer lacks, is `Change.all/1`. So a deletion is seen by its slot's count, an insertion by its count, an update by its marker.
+
+```test:detector-watermark
+a changed count or marker gives a notice for that slot alone, merged with its changed neighbors; an unchanged one nothing; a slot seen first a notice; an unknown answer all; a deleted row seen by its count; a module that is no detector refused
+```
+
+```test:detector-integral
+for a fixture adapter answering watermarks and generated insertions, updates and deletions, subscriptions and moves, a manager applying the detector's notices and its reads holds, once no notice remains, every subscription's window as a direct fetch answers it
+```
+
 ## 5. Change notification {#sources-change}
 
 **"This source's data changed; re-read it."** Any writer (an editing component after a commit, a host after an import) announces a change to a source by name, or the source pushes. Every reader on the page, and on other pages through the notification behavior ([macaw_compose 00](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#overview-goals) goal 3), re-fetches. Components never need to know who else reads the same data. (macaw_compose#9.) The notice says **what** changed, so a reader re-reads only that (dco-tek/macaw/macaw#108).
