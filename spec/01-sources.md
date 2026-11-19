@@ -1261,6 +1261,8 @@ fifty pushes buffer without a merge, and one drain merges them all in order
 - **Increments apply in the order of their numbers.** Retraction matching and replacement depend on what is held, so the changelog is not commutative.
 - **A gap is a lost message.** BEAM delivers messages between two processes in order, so an increment numbered past the next one means some never arrived. It is held back, unapplied. A gap is judged when a drain ends, so increments that arrive out of order between two drains apply in order and leave none; one that remains is recorded in `errors` as `{:gap, from, to}`, the missing numbers, once, and `Push.refetch/1` answers it until a snapshot is taken or the missing increments arrive.
 
+- **A run of increments that only insert is applied as one change** (macaw_data#375). Increments numbered one after another, none retracting, replacing or stating a `complete_until` (which moves the bound later ones are judged by, §4.4), all of one schema version and resolution, into a holding in event time whose served window is set, are each resolved, read by name and judged by themselves (their faults, their lateness, their count in `drained/1`), and their insertions applied at once. A run is cut before any other increment, and one whose rows don't pack is applied one increment at a time. The holding, its served window and `changed/1` are what applying them one by one leaves, every chunk as read with its id and digest, and the position, `stale` and `note` are the last increment's. Change capture delivers this shape, many small increments between drains: 1,000 one-row increments cost a drain about three 1,000-row increments, not 1,000 merges.
+
 **The snapshot hands off to the stream by position.** A snapshot taken for a subscription states the position it reflects in `served.position` (§3): the number of the last increment it includes, a non-negative integer, `0` for none; `nil` for any answer not taken for a subscription. A source sends one with `snapshot_message/2`, on subscribe or on resubscribe. A holder fetches one after a gap or a resolution mismatch, naming the subscription's reference in the request (`subscription:`, §2.3, `nil` by default), and hands it over with `Push.snapshot/2`.
 - **It replaces what is held,** as the full replacement it is (§2.5), and the position becomes its own.
 - **Increments at or before its position are dropped** (`:repeat`); later ones apply in order, those held back included.
@@ -1270,6 +1272,14 @@ fifty pushes buffer without a merge, and one drain merges them all in order
 - **`Push` is a value, so the holder refetches.** `Push.refetch/1` is `nil`, or why the holder must fetch a snapshot.
 
 **Nothing raises; everything is recorded.** `errors` lists each fault, in order, with its reason, the terms §4.1–§4.4 name; `ignored` counts what was dropped harmlessly, by reason (`%{repeat: n, stale_snapshot: n, unheld: n}`). A fault never fails the rest of its increment.
+
+```test:push-run
+for generated changelogs of insertions in order and late, retractions, range replacements, settled claims and rows a column refuses, in order, with a gap and with a repeat, delivered before one drain, every chunk as read with its id and digest, the served window, the position, the ignored counts, the drained count and the errors equal draining after each message, the gap a drain leaves open aside
+```
+
+```test:push-run-cost
+1,000 buffered one-row increments into a 50,000-row holding cost one drain under 4 times one 1,000-row increment, measured on the Elixir path
+```
 
 ```test:push-numbered
 a redelivered or older increment is dropped whole and counted, increments arriving out of order apply in the order of their numbers, and two identical rows are both held

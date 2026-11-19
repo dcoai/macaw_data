@@ -263,9 +263,13 @@ defmodule Macaw.Data.Source.Push do
     drained =
       pending
       |> Enum.reverse()
+      |> runs()
       |> Enum.reduce(
         %{push | pending: [], drained: 0, errors: [], changes: %{start: %{}, now: %{}}},
-        &take(&2, &1, describe)
+        fn
+          {:run, run}, push -> take_run(push, run, describe)
+          message, push -> take(push, message, describe)
+        end
       )
       |> gap()
       |> written()
@@ -548,6 +552,174 @@ defmodule Macaw.Data.Source.Push do
       {:error, faults} ->
         raise Macaw.Data.Error, reason: faults, what: "the holding cannot be trimmed"
     end
+  end
+
+  # -- a run of increments (macaw_data#375) ------------------------------------------------
+
+  # The messages in order, each run of two or more increments that may be applied as one
+  # change gathered as `{:run, increments}`: numbered one after another, each only
+  # inserting (no retraction or replacement) and stating no `complete_until`, which would
+  # move the bound later ones are judged by, all of one schema version and resolution.
+  defp runs(messages) do
+    messages
+    |> Enum.chunk_while(
+      [],
+      fn
+        {:increment, seq, d} = m, [{:increment, prev, _d} | _] = run ->
+          if seq == prev + 1 and runnable?(d) and same_run?(first_of(run), d),
+            do: {:cont, [m | run]},
+            else: {:cont, run, start(m)}
+
+        m, [] ->
+          {:cont, start(m)}
+
+        m, run ->
+          {:cont, run, start(m)}
+      end,
+      fn
+        [] -> {:cont, []}
+        run -> {:cont, run, []}
+      end
+    )
+    |> Enum.flat_map(fn
+      [{:increment, _, _}, _ | _] = run -> [{:run, Enum.reverse(run)}]
+      [{:other, m}] -> [m]
+      [m] -> [m]
+    end)
+  end
+
+  defp start({:increment, _seq, d} = m), do: if(runnable?(d), do: [m], else: [{:other, m}])
+  defp start(m), do: [{:other, m}]
+
+  defp first_of(run), do: run |> List.last() |> elem(2)
+
+  defp runnable?(%Delivery{retracted: [], replace: [], served: %{complete_until: nil}}), do: true
+  defp runnable?(_delivery), do: false
+
+  defp same_run?(%Delivery{schema: v, served: %{resolution: r}}, %Delivery{
+         schema: v,
+         served: %{resolution: r}
+       }),
+       do: true
+
+  defp same_run?(_first, _delivery), do: false
+
+  # A run applied as one change where it can be, into a holding in event time whose served
+  # window is set, next in number: each increment resolved, checked and judged by itself,
+  # their insertions applied at once (`merged_run/3`). Otherwise, or where the rows
+  # don't pack, each is taken as it would be alone.
+  defp take_run(
+         %{position: held, held: %Delivery{} = holding} = push,
+         [{:increment, first, _} | _] = run,
+         describe
+       )
+       when first == held + 1 do
+    with true <- Origin.windowed?(Table.origin(holding.rows)) and window_from(holding) != nil,
+         {:ok, push} <- merged_run(push, run, describe) do
+      advance(push, describe)
+    else
+      _alone -> Enum.reduce(run, push, &take(&2, &1, describe))
+    end
+  end
+
+  defp take_run(push, run, describe), do: Enum.reduce(run, push, &take(&2, &1, describe))
+
+  # Every increment of the run judged as `merge/5` judges it, against the same bound, and
+  # their insertions applied as one change: the holding, its window, the position, the
+  # counts and the errors those of applying them one by one, and its chunks the ones that
+  # leaves, each read as packing its rows gives. `:alone` where an increment can't be
+  # resolved, is of another resolution or schema than the holding, or the change faults.
+  defp merged_run(push, run, describe) do
+    with {:ok, push, judged} <- judged(push, run, describe),
+         [{_seq, _d, schema, _change, _before, _after} | _] = judged,
+         {:ok, held} <- reheld(push, push.held, schema),
+         true <- held === push.held,
+         bound when not is_tuple(bound) <- bound(claimed(push.held), push.lateness) do
+      applied_run(push, held, schema, rejudged(judged, bound))
+    else
+      _alone -> :alone
+    end
+  end
+
+  # Each increment resolved and read by name, in order.
+  defp judged(push, run, describe) do
+    Enum.reduce_while(run, {:ok, push, []}, fn {:increment, seq, delivery}, {:ok, push, acc} ->
+      with {:ok, schema, push} <- resolve(push, delivery, describe),
+           :ok <- resolution(push.held, delivery),
+           {:ok, rows} <- Delivery.named_rows(delivery) do
+        {:cont, {:ok, push, [{seq, delivery, schema, rows} | acc]}}
+      else
+        _alone -> {:halt, :alone}
+      end
+    end)
+    |> case do
+      {:ok, push, acc} ->
+        {:ok, push,
+         Enum.reverse(Enum.map(acc, fn {s, d, sc, rows} -> {s, d, sc, rows, nil, nil} end))}
+
+      :alone ->
+        :alone
+    end
+  end
+
+  # Each increment's changes judged against the bound, as `merge/5` judges them.
+  defp rejudged(judged, bound) do
+    for {seq, delivery, schema, rows, _, _} <- judged do
+      {change, before, after_} = Changes.validate(delivery, rows, schema, bound: bound)
+      {seq, delivery, schema, change, before, after_}
+    end
+  end
+
+  defp applied_run(push, held, schema, judged) do
+    old = held.rows
+    insert = Enum.flat_map(judged, fn {_s, _d, _sc, change, _b, _a} -> change.insert end)
+    change = %{retract: [], replace: [], insert: insert}
+    {fields, index} = indexed(push, held, old, schema, change)
+
+    {table, faults, 0, index, changes} =
+      Table.apply_tracked(
+        old,
+        Map.merge(change, %{
+          schema: schema,
+          settled: claimed(push.held),
+          thinned: thinned?(push.held),
+          hashing: push.hashing
+        }),
+        index
+      )
+
+    case faults do
+      [] -> {:ok, run_applied(push, held, schema, judged, table, fields, index, changes)}
+      _faults -> :alone
+    end
+  end
+
+  defp run_applied(push, held, schema, judged, table, fields, index, changes) do
+    push = %{noted(push, changes) | hashing: changes.hashing}
+    time = Schema.window_field(schema)
+
+    {to, push} =
+      Enum.reduce(judged, {window_to(held), push}, fn {seq, d, _sc, change, before, after_},
+                                                      {to, push} ->
+        to =
+          Window.latest(to, window_to(d) || newest(Enum.map(change.insert, &Table.get(&1, time))))
+
+        errors = before ++ after_
+        push = %{push | position: seq, errors: :lists.reverse(errors, push.errors)}
+        {to, if(errors == [], do: applied(push), else: push)}
+      end)
+
+    {_seq, last, _sc, _change, _b, _a} = List.last(judged)
+
+    served = %{
+      held.served
+      | window: [window_from(held), to],
+        stale: last.served.stale,
+        note: last.served.note
+    }
+
+    held = %{held | rows: table, schema: last.schema || held.schema, served: served}
+    %{push | held: put_claim(held, claimed(push.held)), index: index && {fields, index}}
   end
 
   # -- the handoff (spec/01 §4.1) ---------------------------------------------------------
