@@ -1518,6 +1518,33 @@ a monitor sent to another process with eight readers of one pool, shared by shar
 a tick with nothing due over ten readers costs a pinned count of reductions
 ```
 
+### 6.4 Source managers {#sources-managers}
+
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1).
+
+#### 6.4.1 Subscriptions and demand {#sources-managers-demand}
+
+**Readers subscribe to windows; the manager knows all demand before it reads.** `Macaw.Data.Source.Subscriptions` holds each reader's window of one source and its budget, keyed by any term naming the reader (a page's slot, a surface, a check).
+
+- **The axis is the chunks' slots.** `new/1` takes the window field's `type:` (`:time` or `:number`), its chunk `span:` (§1.1.3: a positive `Duration` of fixed length over a time, a positive number over a number) and the `now:` sliding windows are resolved at. A window is demanded as the slots its chunks lie in, numbered from the fixed origin a table's slots are laid from (§1.1.3): slot *k* holds the window values from *k* spans to *k* + 1, by the arithmetic `Table`'s origin slots rows by, so a chunk's slot names exactly the slot a window demands. A range is `{lo, hi}`, the slots from `lo` up to but not including `hi`, either `nil` for unbounded. A source whose chunks have no span (no window field, a `:point` one, or no span declared or derived, §1.1.3) is **demanded whole**: every window is `{nil, nil}`, and every chunk is covered by every reader. A `type:` or `span:` it can't use is `{[key], {:type, type}}`, every fault at once.
+- **A window** is `nil`, everything, rows with no window value included; `[from, to]` of the field's type, either bound `nil` for open, `from` not after `to` (§2.3), every slot it touches; or `{:last, span}`, the span up to `now`, `[now − span, now]`, moved by `at/2`. A budget is `nil` or a positive integer. A window of another type is `{[:window], {:type, type}}`, an inverted one `{[:window], {:window, :inverted}}`, a sliding one with no `now` `{[:window], :no_now}`, a budget `{[:budget], {:type, :pos_integer}}`.
+- **`subscribe(subs, reader, window, budget)`, `move/4` and `unsubscribe/2`** answer `{:ok, subs, change}`, or the faults with nothing changed: a reader already subscribed is `{[:reader], :subscribed}` to `subscribe/4`, one not subscribed `{[:reader], :unknown}` to `move/4`; `unsubscribe/2` of one not subscribed changes nothing. `at(subs, now)` moves every sliding window to `now`. `change` is **only the change in demand**: `%{needed: ranges, released: ranges}`, the slots no reader demanded before and the slots no reader demands now, each merged and in order, so overlapping windows (10:00–11:00, 10:30–12:00, 11:45–13:00) are one demanded range before anything is read. A move adds the new window before it removes the old, so slots both cover are never released and needed again.
+- **`demand/1`** is the union of every window, sorted, disjoint ranges merged where they meet; `window/2`, `budget/2` and `range/2` a reader's, and `readers/1` every reader.
+- **A chunk is pinned while a subscription covers it.** `covering(subs, chunk)` is the readers whose window covers a chunk, given as its id `{source, resolution, slot}` or its slot (the reverse index that routes each event to the readers it concerns); `count/2` how many, its reference count; `pinned?/2` whether any does. A chunk of rows with no window value (the slot `nil`) is covered only by a window of `nil`.
+- **`Macaw.Data.Source.Demand`** is the aggregator beneath: sorted, disjoint ranges of slots in a balanced tree, each with the set of readers covering it, its reference count. `add(demand, reader, range)` answers the ranges newly needed and `remove/3` those no longer needed, each splitting and joining only the segments its range touches, and merging neighbors left with the same readers, so a subscribe, a move or an unsubscribe costs O(log n) a segment it touches, whatever the number of subscriptions, and never sorts or merges every window. `ranges/1` is the union, `readers_at/2` the readers covering a slot.
+
+```test:managers-demand
+for generated sequences of subscribe, move, unsubscribe and at over number and time windows, open bounds, sliding windows and whole sources, demand/1 equals the union of the live windows' slots, each change's needed ranges were not demanded and its released ranges were and are not, and the changes summed from empty equal demand/1; a window maps to every slot whose span meets it and no other; bad windows, budgets, readers and options are each their fault, nothing changed
+```
+
+```test:managers-covering
+for generated subscriptions and chunks, given by id or slot, covering/2, count/2 and pinned?/2 agree with a direct scan of every subscription's window against the chunk's span; the slot nil is covered by nil windows only; a whole source's chunks are covered by every reader
+```
+
+```test:managers-demand-cost
+subscribe, move and unsubscribe of a one-slot window beside 10,000 subscriptions cost at most a small multiple of the same beside 10 (reductions), and less than a linear scan of the subscriptions
+```
+
 ## 7. Credentials {#sources-credentials}
 
 <!-- surfex: deferred #108: the host maps a source name to its configuration in the page runtime -->
