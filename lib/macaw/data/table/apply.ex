@@ -49,7 +49,7 @@ defmodule Macaw.Data.Table.Apply do
     insert = Enum.flat_map(replace, & &1.rows) ++ inserted
 
     case packs(insert, ctx) do
-      {:ok, packed} ->
+      {:ok, packed, pieces} ->
         state = %{
           chunks: chunks,
           next: next,
@@ -73,7 +73,7 @@ defmodule Macaw.Data.Table.Apply do
         state = Enum.reduce(retract, state, &retract(&1, &2, ctx))
         state = withdrawn(state, ctx)
         state = Enum.reduce(replace, state, &range(&1, &2, ctx))
-        state = insert(insert, state, Map.put(ctx, :packed, packed))
+        state = insert(insert, state, Map.merge(ctx, %{packed: packed, pieces: pieces}))
         state = with_deltas(state)
         {chunks, changes} = finished(state)
         {chunks, state.next, Enum.reverse(state.faults), state.unheld, state.index, changes}
@@ -251,7 +251,7 @@ defmodule Macaw.Data.Table.Apply do
   # any (macaw_data#204). `{:ok, columns}`, the columns by name where the rows are one run
   # (`nil` where they are none or several), which an insertion of exactly these rows in
   # this order holds as they are; or `{:error, faults}`.
-  defp packs([], _ctx), do: {:ok, nil}
+  defp packs([], _ctx), do: {:ok, nil, []}
 
   defp packs(rows, ctx) do
     runs = Enum.chunk_every(rows, Table.chunk_rows())
@@ -270,10 +270,28 @@ defmodule Macaw.Data.Table.Apply do
       end)
 
     case {faults, runs} do
-      {[], [_one]} -> {:ok, Map.new(columns, fn {name, [column]} -> {name, column} end)}
-      {[], _several} -> {:ok, nil}
+      {[], [_one]} ->
+        packed = Map.new(columns, fn {name, [column]} -> {name, column} end)
+        {:ok, packed, [{0, length(hd(runs)), packed}]}
+
+      # Every run's pieces are kept, each `{first, count, columns}`, the rows they hold
+      # (macaw_data#380): positions are read from them, and a slot's group cut from them.
+      {[], _several} ->
+        {pieces, _at} =
+          runs
+          |> Enum.with_index()
+          |> Enum.map_reduce(0, fn {run, k}, at ->
+            n = length(run)
+
+            {{at, n, Map.new(columns, fn {name, pieces} -> {name, Enum.at(pieces, -1 - k)} end)},
+             at + n}
+          end)
+
+        {:ok, nil, pieces}
+
       # Each value's fault is its own path, so the order is Table.new/2's.
-      _faults -> {:error, Enum.sort_by(faults, &elem(&1, 0))}
+      _faults ->
+        {:error, Enum.sort_by(faults, &elem(&1, 0))}
     end
   end
 
@@ -714,19 +732,24 @@ defmodule Macaw.Data.Table.Apply do
   defp insert(rows, state, %{windowed?: true} = ctx) do
     rows
     |> keyed(ctx)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Map.new(fn {_key, [{_sort, row} | _] = group} ->
+    |> Enum.with_index()
+    |> Enum.group_by(fn {{key, _keyed}, _i} -> key end, fn {{_key, keyed}, i} -> {keyed, i} end)
+    |> Map.new(fn {_key, [{{_sort, row}, _i} | _] = group} ->
       {Origin.slot_of(ctx.origin, Table.get(row, ctx.time)), group}
     end)
     |> Enum.sort_by(fn {slot, _group} -> order(slot) end)
-    |> then(fn groups ->
+    |> then(fn indexed ->
+      groups = for {slot, group} <- indexed, do: {slot, Enum.map(group, &elem(&1, 0))}
       keys = Enum.map(groups, &slot_key(elem(&1, 0)))
 
       # Two slots `==` but not the same term (a float and the integer it equals) put
       # their rows in one chunk, the first's, laid as walking the chunks lays it.
-      if length(Enum.uniq(keys)) == length(keys),
-        do: slotted(groups, state, rows, ctx),
-        else: Enum.reduce(groups, state, &walked(&1, &2, rows, ctx))
+      if length(Enum.uniq(keys)) == length(keys) do
+        cut = Map.new(indexed, fn {slot, group} -> {slot_key(slot), cut(group, ctx)} end)
+        slotted(groups, state, rows, Map.put(ctx, :cut, cut))
+      else
+        Enum.reduce(groups, state, &walked(&1, &2, rows, ctx))
+      end
     end)
   end
 
@@ -741,6 +764,64 @@ defmodule Macaw.Data.Table.Apply do
   end
 
   defp insert(rows, state, ctx), do: append(rows, state, rows, ctx)
+
+  # A slot group's columns cut from the burst's packed pieces where they lie
+  # (macaw_data#380), where its rows are a run of the burst in the window field's order:
+  # each piece's run of them cut as packing it alone gives (`Chunk.run_columns/4`), runs
+  # of two pieces joined as packing them together gives (`Column.Append`). `nil` for any
+  # other group, which is packed by itself.
+  defp cut([{{key, _row}, first} | rest] = group, %{pieces: [_ | _] = pieces} = ctx) do
+    n = length(group)
+
+    with {true, _last} <-
+           Enum.reduce_while(rest, {true, {first, key}}, fn {{k, _row}, i}, {true, {j, top}} ->
+             if i == j + 1 and k >= top,
+               do: {:cont, {true, {i, k}}},
+               else: {:halt, {false, nil}}
+           end),
+         {:ok, columns} <- from_pieces(pieces, first, n, ctx.header) do
+      columns
+    else
+      _packed -> nil
+    end
+  end
+
+  defp cut(_group, _ctx), do: nil
+
+  defp from_pieces(pieces, first, n, header) do
+    parts =
+      for {at, count, columns} <- pieces,
+          from = max(first, at),
+          to = min(first + n, at + count),
+          to > from,
+          do: {columns, from - at, to - from}
+
+    parts
+    |> Enum.reduce_while(:none, fn {columns, from, count}, acc ->
+      case {Chunk.run_columns(header, columns, from, count), acc} do
+        {:repack, _acc} -> {:halt, :repack}
+        {{:ok, part}, :none} -> {:cont, {part, count}}
+        {{:ok, part}, {joined, m}} -> joined_parts(header, {joined, m}, {part, count})
+      end
+    end)
+    |> case do
+      {columns, _n} when is_map(columns) -> {:ok, columns}
+      _repack -> :repack
+    end
+  end
+
+  defp joined_parts(header, {left, n}, {right, m}) do
+    Enum.reduce_while(header, {:cont, %{}}, fn {name, _type}, {:cont, acc} ->
+      case Column.Append.append({left[name], n}, {right[name], m}) do
+        {:ok, column} -> {:cont, {:cont, Map.put(acc, name, column)}}
+        :repack -> {:halt, :repack}
+      end
+    end)
+    |> case do
+      {:cont, columns} -> {:cont, {columns, n + m}}
+      :repack -> {:halt, :repack}
+    end
+  end
 
   # One slot's rows by walking the chunks for its slot, as before macaw_data#366.
   defp walked({slot, keyed}, state, rows, ctx) do
@@ -826,7 +907,7 @@ defmodule Macaw.Data.Table.Apply do
     id = {ctx.origin.source, ctx.origin.resolution, slot}
     {_keyed, group} = sorted(keyed)
 
-    case packed(group, rows, ctx) do
+    case group_packed(slot, group, rows, ctx) do
       nil ->
         {:ok, chunk} = Chunk.of_rows(ctx.header, group, id)
         chunk
@@ -900,6 +981,14 @@ defmodule Macaw.Data.Table.Apply do
         rows = for({row, _} <- Chunk.read(chunk), do: row) ++ group
         {:ok, chunk} = Chunk.of_rows(ctx.header, ordered(rows, ctx), Chunk.id(chunk))
         {chunk, nil}
+    end
+  end
+
+  # A slot group's columns cut from the burst's pieces (`cut/2`), else as `packed/3`.
+  defp group_packed(slot, group, rows, ctx) do
+    case ctx do
+      %{cut: %{} = cut} -> Map.get(cut, slot_key(slot)) || packed(group, rows, ctx)
+      _uncut -> packed(group, rows, ctx)
     end
   end
 
@@ -1092,7 +1181,12 @@ defmodule Macaw.Data.Table.Apply do
   defp moved(chunk, at, keyed, group, rows, ctx) do
     case Chunk.size(chunk) - at do
       0 ->
-        Chunk.appended(chunk, group, packed(group, rows, ctx), contexts(chunk, ctx))
+        Chunk.appended(
+          chunk,
+          group,
+          group_packed(slot_of(chunk), group, rows, ctx),
+          contexts(chunk, ctx)
+        )
 
       n ->
         tail = for row <- Chunk.rows(chunk, at, n), do: {key(row, ctx), row}
@@ -1210,12 +1304,21 @@ defmodule Macaw.Data.Table.Apply do
     end
   end
 
-  defp packed_instants(rows, %{packed: %{} = packed, time: time}) do
-    with column when is_tuple(column) <- Map.get(packed, time),
-         kind when kind != nil <- time_kind(elem(column, 0)),
-         positions when is_list(positions) <- Column.instants(column, length(rows)) do
-      {kind, positions}
-    else
+  # Every run's positions read from its packed window column, where every run's is a time
+  # column of one kind (macaw_data#380): a burst of several runs as well as one.
+  defp packed_instants(_rows, %{pieces: [_ | _] = pieces, time: time}) do
+    pieces
+    |> Enum.reduce_while({nil, []}, fn {_first, n, columns}, {kind, acc} ->
+      with column when is_tuple(column) <- Map.get(columns, time),
+           k when k != nil and (kind == nil or k == kind) <- time_kind(elem(column, 0)),
+           positions when is_list(positions) <- Column.instants(column, n) do
+        {:cont, {k, [positions | acc]}}
+      else
+        _general -> {:halt, :general}
+      end
+    end)
+    |> case do
+      {kind, acc} when kind != nil -> {kind, acc |> Enum.reverse() |> Enum.concat()}
       _general -> nil
     end
   end
@@ -1268,10 +1371,16 @@ defmodule Macaw.Data.Table.Apply do
 
           room = if last == [], do: 0, else: max(start + Table.chunk_rows() - state.next, 0)
           {into, after_} = Enum.split(rows, room)
-          filled = for chunk <- last, do: fill(chunk, into, inserted, ctx)
+          # Rows that are every row inserted, in the order they came, are cut from the
+          # burst's packed pieces (macaw_data#380): the filling run and each new chunk's.
+          whole? = rows === inserted
+          cut = fn first, count -> whole? and pieces_columns(ctx, first, count) end
+          ctx_into = if cols = cut.(0, length(into)), do: Map.put(ctx, :filling, cols), else: ctx
+          filled = for chunk <- last, do: fill(chunk, into, inserted, ctx_into)
           head = Enum.map(filled, &elem(&1, 0))
           state = Enum.reduce(filled, state, fn {chunk, c}, state -> hashed(state, chunk, c) end)
-          new = lay(after_, [origin: Map.put(origin, :offset, state.next + length(into))], ctx)
+          opts = [origin: Map.put(origin, :offset, state.next + length(into))]
+          new = laid_cut(after_, length(into), opts, cut, ctx)
           state = state |> appended(head, into, ctx) |> appended(new, after_, ctx)
           {head ++ new, state.next + length(rows), state}
       end
@@ -1299,7 +1408,9 @@ defmodule Macaw.Data.Table.Apply do
   defp fill(chunk, rows, inserted, ctx) do
     chunk = Chunk.compact(chunk)
 
-    case Chunk.appended(chunk, rows, packed(rows, inserted, ctx), contexts(chunk, ctx)) do
+    packed = Map.get(ctx, :filling) || packed(rows, inserted, ctx)
+
+    case Chunk.appended(chunk, rows, packed, contexts(chunk, ctx)) do
       {:ok, chunk, contexts} ->
         {chunk, contexts}
 
@@ -1309,6 +1420,47 @@ defmodule Macaw.Data.Table.Apply do
         {chunk, nil}
     end
   end
+
+  # The rows from `first` of the burst laid in new chunks of a source's table by row count,
+  # each chunk's columns cut from the burst's pieces where `cut` gives them, its id the
+  # one `Table.new/2` gives it at the origin's offset; else laid as `lay/3` lays them.
+  defp laid_cut([], _first, _opts, _cut, _ctx), do: []
+
+  defp laid_cut(rows, first, [origin: origin] = opts, cut, ctx) do
+    n = length(rows)
+
+    with {:ok, counts} <- Origin.layout(origin, origin.offset, [], n, Table.chunk_rows()),
+         {:ok, chunks} <- laid_counts(counts, first, cut, ctx) do
+      chunks
+    else
+      _lay -> lay(rows, opts, ctx)
+    end
+  end
+
+  defp laid_counts(counts, first, cut, ctx) do
+    {chunks, _at} =
+      Enum.map_reduce(counts, first, fn {count, id}, at ->
+        case cut.(at, count) do
+          columns when is_map(columns) ->
+            {Chunk.build(ctx.header, columns, count, id), at + count}
+
+          _none ->
+            {nil, at + count}
+        end
+      end)
+
+    if nil in chunks, do: :lay, else: {:ok, chunks}
+  end
+
+  # The burst's `count` rows from `first` cut from its packed pieces, or `nil`.
+  defp pieces_columns(%{pieces: [_ | _] = pieces, header: header}, first, count) when count > 0 do
+    case from_pieces(pieces, first, count, header) do
+      {:ok, columns} -> columns
+      :repack -> nil
+    end
+  end
+
+  defp pieces_columns(_ctx, _first, _count), do: nil
 
   defp lay([], _opts, _ctx), do: []
 

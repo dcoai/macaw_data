@@ -423,6 +423,15 @@ defmodule Macaw.Data.Table.Chunk do
   def without_rows(%__MODULE__{}, _gone), do: :repack
 
   @doc false
+  # The `count` rows from `first` of packed `columns`, each column cut where it lies as
+  # `without_rows/2` cuts a run, so exactly what packing those rows alone gives
+  # (macaw_data#380): `{:ok, columns}`, or `:repack` where a form's cut repacks.
+  @spec run_columns([{term(), atom()}], %{term() => Column.t()}, non_neg_integer(), pos_integer()) ::
+          {:ok, %{term() => Column.t()}} | :repack
+  def run_columns(header, columns, first, count) when count > 0,
+    do: kept_columns(header, columns, [{first, count}])
+
+  @doc false
   # The chunk's `count` rows from `first` as a chunk of their own (macaw_data#381): a
   # view a trim left of it made whole, each column's run cut where it lies as
   # `without_rows/2` cuts it, nothing decoded, hashed once, its id `id` (its digest for
