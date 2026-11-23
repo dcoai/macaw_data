@@ -82,7 +82,8 @@ defmodule Macaw.Data.ManagersReadsTest do
       store: %{},
       index: nil,
       flight: %{},
-      computed: %{}
+      computed: %{},
+      facts: []
     }
   end
 
@@ -90,7 +91,7 @@ defmodule Macaw.Data.ManagersReadsTest do
   defp answer_now(w, read) do
     rows = Enum.filter(w.truth, &within?(&1["t"], read.window))
     served = if w.pushing?, do: [resolution: 1, position: w.seq], else: [resolution: 1]
-    Delivery.new!(rows, schema: version(), served: served)
+    Delivery.new!(rows, schema: version(), served: served ++ w.facts)
   end
 
   # A change to the truth: pushed as an increment, or announced by a notice of its range.
@@ -293,6 +294,123 @@ defmodule Macaw.Data.ManagersReadsTest do
                "#{if pushing?, do: "pushing", else: "pulled"} reader #{inspect(r)} #{inspect(window)}"
       end
     end
+  end
+
+  # -- served facts (macaw_data#427) -----------------------------------------------------------
+
+  # The served facts a reader draws by: a read's from the publications, and a direct fetch's
+  # of the source's answer, finished alike.
+  defp drawn(%Delivery{served: served}), do: Map.take(served, [:capped, :reduced_by, :ordered])
+
+  defp published_served(w, request) do
+    {:ok, delivery} = Manager.read(w.index, &Map.get(w.store, &1), request)
+    drawn(delivery)
+  end
+
+  defp direct_served(w, request) do
+    d = Delivery.new!(w.truth, schema: version(), served: [resolution: 1] ++ w.facts)
+    {:ok, finished} = Finish.finish(d, %Description{schema: schema()}, request)
+    drawn(finished)
+  end
+
+  defp facts_gen do
+    one_of([
+      constant([]),
+      constant(capped: true),
+      constant(reduced_by: :source),
+      constant(capped: true, reduced_by: :source)
+    ])
+  end
+
+  @tag verifies: ["managers-served", "sources-managers-holding"]
+  property "a reader's served facts equal a direct fetch's of the same answer, for capped, reduced and plain sources" do
+    check all(
+            pushing? <- boolean(),
+            facts <- facts_gen(),
+            initial <- list_of(t_gen(), max_length: 30),
+            ops <- list_of(op_gen(), max_length: 40),
+            budget <- one_of([constant(nil), integer(1..20)]),
+            order? <- boolean()
+          ) do
+      w = %{world(pushing?, initial) | facts: facts}
+      w = Enum.reduce(ops, w, &step(&2, &1))
+      w = step(w, {:subscribe, :all, nil})
+      w = settle(w)
+      subs = Manager.subscriptions(w.m)
+
+      for r <- Subscriptions.readers(subs), window <- [Subscriptions.window(subs, r)] do
+        request =
+          Request.new!(
+            [window: window, budget: budget, now: @t0] ++
+              if(order?, do: [order: [{"v", :desc}]], else: [])
+          )
+
+        assert published_served(w, request) == direct_served(w, request),
+               "#{inspect(facts)} reader #{inspect(r)} #{inspect(window)}"
+      end
+    end
+  end
+
+  @tag verifies: ["managers-served", "sources-managers-holding"]
+  test "capped is kept per slot range: a reader is capped only over slots a capped read held, until an uncapped read of them" do
+    w = world(false, Enum.to_list(0..59), cost: [call: 1, row: 1])
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, 19], nil)
+    {:ok, m} = Manager.subscribe(m, :b, [40, 59], nil)
+    {reads, m} = Manager.take_reads(m)
+    w = %{w | m: m}
+
+    m =
+      Enum.reduce(reads, w.m, fn read, m ->
+        facts = if read.range == {0, 2}, do: [capped: true], else: [reduced_by: :source]
+        {:ok, m} = Manager.answer(m, read.id, {:ok, answer_now(%{w | facts: facts}, read)})
+        m
+      end)
+
+    w = step(%{w | m: m}, :drain)
+
+    facts = fn w, window ->
+      served = published_served(w, request(window))
+      {Map.get(served, :capped, false), Map.get(served, :reduced_by)}
+    end
+
+    assert facts.(w, [0, 19]) == {true, nil}
+    assert facts.(w, [40, 59]) == {false, :source}
+    assert facts.(w, [5, 45]) == {true, :source}
+    assert facts.(w, nil) == {true, :source}
+    assert w.index.served.capped == [{0, 2}]
+
+    # An uncapped read of the same slots clears it.
+    {:ok, m} = Manager.notify(w.m, Change.range(:svc, 0, 20))
+    {[read], m} = Manager.take_reads(m)
+    {:ok, m} = Manager.answer(m, read.id, {:ok, answer_now(w, read)})
+    w = step(%{w | m: m}, :drain)
+    assert {facts.(w, [0, 19]), facts.(w, nil)} == {{false, nil}, {false, :source}}
+    assert w.index.served.capped == []
+  end
+
+  @tag verifies: ["managers-served", "sources-managers-holding"]
+  test "a pushing source's capped snapshot marks the slots it holds, and an evicted slot is capped no more" do
+    w = %{world(true, []) | truth: [row(1, 5), row(2, 25)]}
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, 29], nil)
+
+    snapshot =
+      Delivery.new!(w.truth,
+        schema: version(),
+        served: [resolution: 1, position: 0, window: [0, 30], capped: true]
+      )
+
+    {:ok, m} = Manager.receive(m, Push.snapshot_message(w.ref, snapshot))
+    w = step(%{w | m: m}, :drain)
+    assert w.index.served.capped == [{0, 3}]
+    assert Map.get(published_served(w, request([0, 9])), :capped) == true
+
+    {:ok, m} = Manager.unsubscribe(w.m, :a)
+    {:ok, m} = Manager.subscribe(m, :b, [20, 29], nil)
+    {:ok, m} = Manager.evict(m, 0)
+    w = step(%{w | m: m}, :drain)
+
+    assert {Manager.held(w.m), w.index.served.capped, Manager.info(w.m).evicted} ==
+             {[{1, 3}], [{1, 3}], 1}
   end
 
   # -- poll and notices --------------------------------------------------------------------------

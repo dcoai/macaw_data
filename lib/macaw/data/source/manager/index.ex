@@ -6,7 +6,9 @@ defmodule Macaw.Data.Source.Manager.Index do
   - `source`, the source's name, and `version`, the publication's, counted from 1;
   - `schema`, the source's `Macaw.Data.Schema`, and `header`, the held table's columns as
     `{name, type}`, with `sorted`, the column its rows are in the order of;
-  - `served`, the holding's served facts (spec/01 §3);
+  - `served`, the holding's served facts (spec/01 §3), but `capped` and `reduced_by`, kept
+    per slot range (spec/01 §6.4.3): `capped` the held slot ranges a capped answer held,
+    `reduced_by` those an answer the source reduced itself held, each `[]` for none;
   - `axis`, the slot axis (`Macaw.Data.Source.Subscriptions` with no readers), and
     `whole`, whether the source is demanded whole;
   - `chunks`, `[{slot, id, write_seq}]` in the table's order: each held chunk's slot

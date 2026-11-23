@@ -51,6 +51,8 @@ defmodule Macaw.Data.Source.Manager do
     viewer: nil,
     held: [],
     unplaced: false,
+    capped: [],
+    reduced: [],
     inbox: [],
     answers: [],
     flight: %{},
@@ -283,8 +285,16 @@ defmodule Macaw.Data.Source.Manager do
 
     m =
       if Push.drained(push) > 0 and is_integer(served.position) and served.position >= before do
-        range = Subscriptions.slots_of(m.subs, served.window, :inner)
-        %{m | held: Ranges.normalize([range]), unplaced: served.window == nil, rejudge: true}
+        held = Ranges.normalize([Subscriptions.slots_of(m.subs, served.window, :inner)])
+
+        %{
+          m
+          | held: held,
+            unplaced: served.window == nil,
+            rejudge: true,
+            capped: if(served.capped, do: held, else: []),
+            reduced: if(served.reduced_by == :source, do: held, else: [])
+        }
       else
         m
       end
@@ -571,7 +581,9 @@ defmodule Macaw.Data.Source.Manager do
           do: %{
             m
             | held: Ranges.union(m.held, [read.range]),
-              unplaced: m.unplaced or read.range == {nil, nil}
+              unplaced: m.unplaced or read.range == {nil, nil},
+              capped: marked(m.capped, read.range, delivery.served.capped),
+              reduced: marked(m.reduced, read.range, delivery.served.reduced_by == :source)
           },
           else: m
 
@@ -579,6 +591,11 @@ defmodule Macaw.Data.Source.Manager do
         failed(m, read, {:answer, faults})
     end
   end
+
+  # The slots an answer held marked as it served them: a capped (or reduced) answer's
+  # slots added, an uncapped one's cleared, so each slot says what its last read said.
+  defp marked(ranges, range, true), do: Ranges.union(ranges, [range])
+  defp marked(ranges, range, false), do: Ranges.subtract(ranges, [range])
 
   defp read_change(m, %{range: range}, %Delivery{} = d),
     do: Answer.change(m.axis, schema(m), range, d, held_claim(m))
@@ -884,7 +901,7 @@ defmodule Macaw.Data.Source.Manager do
           schema: schema(m),
           header: header(table),
           sorted: Table.sorted(table),
-          served: Push.held(m.push).served,
+          served: index_served(m),
           axis: m.axis,
           whole: whole?(m.axis),
           chunks:
@@ -1036,11 +1053,23 @@ defmodule Macaw.Data.Source.Manager do
       schema: schema(m),
       header: header(table),
       sorted: table && Table.sorted(table),
-      served: (held && held.served) || %{},
+      served: index_served(m),
       axis: m.axis,
       whole: whole?(m.axis),
       chunks: m.entries
     }
+  end
+
+  # The holding's served facts, its `capped` and `reduced_by` as the held slot ranges a
+  # capped read, or one the source reduced itself, last held.
+  defp index_served(m) do
+    held = Push.held(m.push)
+
+    ((held && held.served) || %{})
+    |> Map.merge(%{
+      capped: Ranges.intersect(m.capped, m.held),
+      reduced_by: Ranges.intersect(m.reduced, m.held)
+    })
   end
 
   defp slot_number(axis, id) do
@@ -1061,7 +1090,9 @@ defmodule Macaw.Data.Source.Manager do
   A reader's window from a published index alone (spec/01 §6.4.3): `lookup` answers the
   view put under `{id, write_seq}`, or `nil`. The chunks whose slots the request's window
   covers (every chunk for a window of `nil` or a source demanded whole) as one table,
-  finished for the request as a source that honors none of it: `{:ok, delivery}`,
+  finished for the request as a source that honors none of it, `capped: true` when a slot it
+  reads was capped and `reduced_by: :source` when the source reduced one, as a direct fetch
+  of the same answer states them (spec/01 §6.4.3): `{:ok, delivery}`,
   `{:error, {:missing, id, write_seq}}` for a version the lookup lacks, or finishing's
   faults.
   """
@@ -1084,24 +1115,42 @@ defmodule Macaw.Data.Source.Manager do
          {:ok, table} <-
            Table.from_chunks(index.header, Enum.reverse(views), sorted: index.sorted),
          {:ok, delivery} <-
-           Delivery.new(table, schema: Schema.version(schema), served: served(index)) do
+           Delivery.new(table,
+             schema: Schema.version(schema),
+             served: served(index, request.window)
+           ) do
       Finish.finish(delivery, %Description{schema: schema}, request)
     end
   end
 
   def read(%Index{schema: nil}, _lookup, %Request{}), do: {:error, :nothing_published}
 
-  defp served(%Index{served: served}),
-    do:
-      served
-      |> Map.take([:resolution, :complete_until, :stale, :note, :position])
-      |> Map.to_list()
+  # The served facts of the slots a window reads: `capped` when a capped read held any of
+  # them, `reduced_by: :source` when the source reduced any of them itself.
+  defp served(%Index{served: served} = index, window) do
+    range = if index.whole or window == nil, do: {nil, nil}, else: outer(index.axis, window)
+
+    within? = fn fact ->
+      case Map.get(served, fact) do
+        ranges when is_list(ranges) -> Ranges.intersect([range], ranges) != []
+        _none -> false
+      end
+    end
+
+    served
+    |> Map.take([:resolution, :complete_until, :stale, :note, :position])
+    |> Map.to_list()
+    |> Kernel.++(if within?.(:capped), do: [capped: true], else: [])
+    |> Kernel.++(if within?.(:reduced_by), do: [reduced_by: :source], else: [])
+  end
+
+  defp outer(axis, window), do: Subscriptions.slots_of(axis, window, :outer)
 
   defp wanted(%Index{whole: true}, _window), do: fn _k -> true end
   defp wanted(%Index{}, nil), do: fn _k -> true end
 
   defp wanted(%Index{axis: axis}, window) do
-    {lo, hi} = Subscriptions.slots_of(axis, window, :outer)
+    {lo, hi} = outer(axis, window)
     fn k -> k != nil and (lo == nil or k >= lo) and (hi == nil or k < hi) end
   end
 end
