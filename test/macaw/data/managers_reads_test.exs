@@ -83,7 +83,8 @@ defmodule Macaw.Data.ManagersReadsTest do
       index: nil,
       flight: %{},
       computed: %{},
-      facts: []
+      facts: [],
+      lossy: false
     }
   end
 
@@ -147,6 +148,22 @@ defmodule Macaw.Data.ManagersReadsTest do
     %{w | truth: kept ++ rows, next_id: w.next_id + length(ats)}
   end
 
+  # A pushing source's increment lost on the way (a gap), or sent at another resolution:
+  # the source holds its rows, the manager never merges them.
+  defp step(%{pushing?: true} = w, {:lose, ts}) do
+    rows = for {t, i} <- Enum.with_index(ts), do: row(w.next_id + i, t)
+    %{w | seq: w.seq + 1, truth: w.truth ++ rows, next_id: w.next_id + length(ts)}
+  end
+
+  defp step(%{pushing?: true} = w, {:mismatch, ts}) do
+    rows = for {t, i} <- Enum.with_index(ts), do: row(w.next_id + i, t)
+    d = Delivery.new!(rows, schema: version(), served: [resolution: 2])
+    {:ok, m} = Manager.receive(w.m, Push.increment_message(w.ref, w.seq + 1, d))
+    %{w | m: m, seq: w.seq + 1, truth: w.truth ++ rows, next_id: w.next_id + length(ts)}
+  end
+
+  defp step(w, {kind, _ts}) when kind in [:lose, :mismatch], do: w
+
   defp step(w, :plan) do
     {reads, m} = Manager.take_reads(w.m)
     %{w | m: m, flight: Enum.reduce(reads, w.flight, &Map.put(&2, &1.id, &1))}
@@ -200,7 +217,7 @@ defmodule Macaw.Data.ManagersReadsTest do
       Enum.reduce(pub.put, w.store, fn {id, seq, view}, s -> Map.put(s, {id, seq}, view) end)
 
     w = Map.merge(w, %{m: m, store: Map.drop(store, pub.superseded), index: pub.index})
-    if w.pushing?, do: check_held!(w), else: w
+    if w.pushing? and not w.lossy, do: check_held!(w), else: w
   end
 
   defp step(w, {:subscribe, r, window}), do: subscribed(w, Manager.subscribe(w.m, r, window, nil))
@@ -411,6 +428,124 @@ defmodule Macaw.Data.ManagersReadsTest do
 
     assert {Manager.held(w.m), w.index.served.capped, Manager.info(w.m).evicted} ==
              {[{1, 3}], [{1, 3}], 1}
+  end
+
+  # -- a pushing source's gap closed by a snapshot read (macaw_data#428) ------------------------
+
+  defp increment(w, rows) do
+    d = Delivery.new!(rows, schema: version(), served: [resolution: 1])
+    {:ok, m} = Manager.receive(w.m, Push.increment_message(w.ref, w.seq + 1, d))
+    %{w | m: m, seq: w.seq + 1, truth: w.truth ++ rows}
+  end
+
+  defp held_world(initial) do
+    w = %{world(true, initial) | lossy: true}
+    {:ok, m} = Manager.subscribe(w.m, :a, [0, 59], nil)
+    {_reads, w} = read_all(%{w | m: m})
+    assert Push.refetch(Manager.push(w.m)) == nil
+    w
+  end
+
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  test "a gap is closed by one snapshot read, and the pushes held behind it apply" do
+    w = held_world(Enum.to_list(0..29))
+    w = step(w, {:lose, [31]})
+    before = w.truth
+    w = w |> increment([row(500, 32)]) |> step(:drain)
+    assert Push.refetch(Manager.push(w.m)) == {:gap, 1, 1}
+    refute published(w, nil) == direct(w.truth, nil)
+
+    {[read], m} = Manager.take_reads(w.m)
+    assert %{snapshot: true, range: {0, nil}, window: [0, nil]} = read
+    # Not asked again while it is out, and no other read meanwhile.
+    assert {[], m} = Manager.take_reads(m)
+
+    # The snapshot the source took before the held push: at position 1.
+    rows = Enum.filter(before, &within?(&1["t"], read.window))
+    snap = Delivery.new!(rows, schema: version(), served: [resolution: 1, position: 1])
+    {:ok, m} = Manager.answer(m, read.id, {:ok, snap})
+    w = step(%{w | m: m}, :drain)
+
+    assert Push.refetch(Manager.push(w.m)) == nil
+    assert Push.position(Manager.push(w.m)) == 2
+    assert published(w, nil) == direct(w.truth, nil)
+    assert {[], _m} = Manager.take_reads(w.m)
+
+    # Later pushes apply as they come.
+    w = w |> increment([row(501, 33)]) |> step(:drain)
+    assert published(w, nil) == direct(w.truth, nil)
+  end
+
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  test "a resolution change is closed by a snapshot read the same way" do
+    w = held_world(Enum.to_list(0..29))
+    w = w |> step({:mismatch, [40]}) |> step(:drain)
+    assert Push.refetch(Manager.push(w.m)) == {:resolution, 1, 2}
+
+    {[read], m} = Manager.take_reads(w.m)
+    assert read.snapshot
+    assert {[], m} = Manager.take_reads(m)
+    # The source answers at the mismatch's position; a push after it arrives first.
+    snap = answer_now(w, read)
+    w = w |> Map.put(:m, m) |> increment([row(600, 41)])
+    {:ok, m} = Manager.answer(w.m, read.id, {:ok, snap})
+    w = step(%{w | m: m}, :drain)
+
+    assert Push.refetch(Manager.push(w.m)) == nil
+    assert published(w, nil) == direct(w.truth, nil)
+    assert {[], _m} = Manager.take_reads(w.m)
+  end
+
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  test "a failed snapshot answer is asked again at the next take_reads" do
+    w = held_world(Enum.to_list(0..29))
+    w = w |> step({:lose, [31]}) |> increment([row(500, 32)]) |> step(:drain)
+    {[read], m} = Manager.take_reads(w.m)
+    {:ok, m} = Manager.answer(m, read.id, {:error, :down})
+    {[again], m} = Manager.take_reads(m)
+    assert again.snapshot and again.id != read.id
+    assert {[], m} = Manager.take_reads(m)
+
+    unpositioned = Delivery.new!([], schema: version(), served: [resolution: 1])
+    {:ok, m} = Manager.answer(m, again.id, {:ok, unpositioned})
+    {errors, m} = Manager.take_errors(m)
+    assert {:read, read.id, :down} in errors and {:read, again.id, :no_position} in errors
+    {[third], m} = Manager.take_reads(m)
+    assert third.snapshot
+
+    {:ok, m} = Manager.answer(m, third.id, {:ok, answer_now(w, third)})
+    w = step(%{w | m: m}, :drain)
+    assert Push.refetch(Manager.push(w.m)) == nil
+    assert published(w, nil) == direct(w.truth, nil)
+  end
+
+  defp lossy_gen do
+    frequency([
+      {8, op_gen()},
+      {1, map(list_of(t_gen(), min_length: 1, max_length: 2), &{:lose, &1})},
+      {1, map(list_of(t_gen(), min_length: 1, max_length: 2), &{:mismatch, &1})}
+    ])
+  end
+
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  property "after a gap or a resolution change closes, every reader's window equals a direct fetch" do
+    check all(
+            initial <- list_of(t_gen(), max_length: 30),
+            ops <- list_of(lossy_gen(), max_length: 50)
+          ) do
+      w = Enum.reduce(ops, %{world(true, initial) | lossy: true}, &step(&2, &1))
+      # A lost increment shows as a gap once a later one arrives.
+      w = step(w, {:insert, [50]})
+      w = step(w, {:subscribe, :all, nil})
+      w = settle(w)
+      assert Push.refetch(Manager.push(w.m)) == nil
+      subs = Manager.subscriptions(w.m)
+
+      for r <- Subscriptions.readers(subs), window <- [Subscriptions.window(subs, r)] do
+        assert published(w, window) == direct(w.truth, window),
+               "reader #{inspect(r)} #{inspect(window)}"
+      end
+    end
   end
 
   # -- poll and notices --------------------------------------------------------------------------

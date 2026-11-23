@@ -27,7 +27,6 @@ defmodule Macaw.Data.Source.Manager do
   alias Macaw.Data.Source.{
     Change,
     Description,
-    Finish,
     Planner,
     Push,
     Ranges,
@@ -36,7 +35,7 @@ defmodule Macaw.Data.Source.Manager do
   }
 
   alias Macaw.Data.Source.Planner.Cost
-  alias Macaw.Data.Source.Manager.{Answer, Distinct, Index}
+  alias Macaw.Data.Source.Manager.{Answer, Distinct, Index, Reader}
   alias Macaw.Data.Table.Chunk
 
   defstruct [
@@ -57,6 +56,8 @@ defmodule Macaw.Data.Source.Manager do
     answers: [],
     flight: %{},
     next_read: 1,
+    snapshot: nil,
+    floor: 0,
     stale: [],
     log: %{},
     cost: nil,
@@ -269,35 +270,25 @@ defmodule Macaw.Data.Source.Manager do
   end
 
   defp snapshot?({:macaw_source, _ref, {:snapshot, _delivery}}), do: true
+  defp snapshot?({:snapshot_read, _read, _delivery}), do: true
   defp snapshot?(_message), do: false
 
   # A run of messages drained; a snapshot by itself, so the slots it holds are judged by
-  # whether it was taken.
+  # whether it was taken: a source's, the slots inside its served window; a snapshot read's
+  # (spec/01 §6.4.4), handed in as `Push.snapshot/2`, those of its read inside it.
   defp taken(
          m,
          [{:macaw_source, _ref, {:snapshot, %Delivery{served: served}}} = msg | rest],
          describe
        ) do
-    before = Push.position(m.push)
     {:ok, push} = Push.receive(m.push, msg)
-    push = Push.drain(push, describe)
-    m = touched(%{m | push: push}, push)
+    m = snapshot_taken(m, push, served, {nil, nil}, describe)
+    taken(m, rest, describe)
+  end
 
+  defp taken(m, [{:snapshot_read, read, %Delivery{served: served} = d} | rest], describe) do
     m =
-      if Push.drained(push) > 0 and is_integer(served.position) and served.position >= before do
-        held = Ranges.normalize([Subscriptions.slots_of(m.subs, served.window, :inner)])
-
-        %{
-          m
-          | held: held,
-            unplaced: served.window == nil,
-            rejudge: true,
-            capped: if(served.capped, do: held, else: []),
-            reduced: if(served.reduced_by == :source, do: held, else: [])
-        }
-      else
-        m
-      end
+      snapshot_taken(%{m | snapshot: nil}, Push.snapshot(m.push, d), served, read.range, describe)
 
     taken(m, rest, describe)
   end
@@ -308,6 +299,31 @@ defmodule Macaw.Data.Source.Manager do
     push = Enum.reduce(messages, m.push, fn msg, push -> elem(Push.receive(push, msg), 1) end)
     push = Push.drain(push, describe)
     touched(%{m | push: push}, push)
+  end
+
+  # A snapshot drained; taken, it holds the slots of `range` inside its served window and
+  # sets the floor: an answer from before its position is superseded by it.
+  defp snapshot_taken(m, push, served, range, describe) do
+    before = Push.position(m.push)
+    push = Push.drain(push, describe)
+    m = touched(%{m | push: push}, push)
+
+    if Push.drained(push) > 0 and is_integer(served.position) and served.position >= before do
+      inner = Subscriptions.slots_of(m.subs, served.window, :inner)
+      held = Ranges.intersect([range], [inner])
+
+      %{
+        m
+        | held: held,
+          unplaced: served.window == nil and range == {nil, nil},
+          rejudge: true,
+          floor: served.position,
+          capped: if(served.capped, do: held, else: []),
+          reduced: if(served.reduced_by == :source, do: held, else: [])
+      }
+    else
+      m
+    end
   end
 
   defp touched(m, push) do
@@ -402,17 +418,52 @@ defmodule Macaw.Data.Source.Manager do
 
   # -- reads (spec/01 §6.4.4) ------------------------------------------------------------------
 
-  @typedoc "A read the owner runs: its id, the slots it covers, and their window."
-  @type read :: %{id: pos_integer(), range: Ranges.range(), window: [term()] | nil}
+  @typedoc """
+  A read the owner runs: its id, the slots it covers, their window, and whether it is a
+  snapshot read, its answer handed in as `Source.Push.snapshot/2`.
+  """
+  @type read :: %{
+          id: pos_integer(),
+          range: Ranges.range(),
+          window: [term()] | nil,
+          snapshot: boolean()
+        }
 
   @doc """
   The reads to run now (spec/01 §6.4.4): `{reads, manager}`, the read planner's for the
   demand, avoiding what is held and fresh and what is in flight, at the measured cost; one
   whole read for a source that doesn't name `:window` or is demanded whole; a pushing
   source's read reaching the demand's top open-ended. Each is in flight until answered.
+
+  A pushing source whose holding asks a snapshot (`Source.Push.refetch/1`: a gap, or an
+  increment at another resolution) is answered one read marked `snapshot: true`, over
+  everything demanded or held from its first slot on, and no other read, once: not again
+  while it is out, and again only once it has landed or failed and the holding still
+  asks one.
   """
   @spec take_reads(t()) :: {[read()], t()}
   def take_reads(%__MODULE__{} = m) do
+    case snapshot_read(m) do
+      nil -> planned_reads(m)
+      range -> flown(m, [range], true)
+    end
+  end
+
+  # The slots a snapshot read covers, when the holding asks one and none is out: from the
+  # first slot demanded or held on, everything for a source demanded whole.
+  defp snapshot_read(%__MODULE__{snapshot: nil} = m) do
+    with true <- pushing?(m),
+         refetch when refetch != nil <- Push.refetch(m.push),
+         [{lo, _hi} | _rest] <- Ranges.union(Subscriptions.demand(m.subs), m.held) do
+      if whole?(m.axis), do: {nil, nil}, else: {lo, nil}
+    else
+      _none -> nil
+    end
+  end
+
+  defp snapshot_read(_m), do: nil
+
+  defp planned_reads(m) do
     demand = Subscriptions.demand(m.subs)
     avoid = Ranges.union(Ranges.subtract(m.held, m.stale), in_flight(m))
     windows = :window in m.description.supports and not whole?(m.axis)
@@ -421,13 +472,25 @@ defmodule Macaw.Data.Source.Manager do
       Planner.plan(demand, avoid, cost: m.cost, rows_per_slot: rows_per_slot(m), windows: windows)
 
     ranges = if pushing?(m), do: open_top(ranges, demand), else: ranges
+    flown(m, ranges, false)
+  end
+
+  # Reads of `ranges` put in flight, their held slots fresh again.
+  defp flown(m, ranges, snapshot?) do
     at = Push.position(m.push)
 
     {reads, m} =
       Enum.map_reduce(ranges, m, fn range, m ->
-        read = %{id: m.next_read, range: range, window: window(m.axis, range)}
+        read = %{
+          id: m.next_read,
+          range: range,
+          window: window(m.axis, range),
+          snapshot: snapshot?
+        }
+
         flight = Map.put(m.flight, read.id, Map.put(read, :at, at))
-        {read, %{m | next_read: m.next_read + 1, flight: flight}}
+        snapshot = if snapshot?, do: read.id, else: m.snapshot
+        {read, %{m | next_read: m.next_read + 1, flight: flight, snapshot: snapshot}}
       end)
 
     reread = Enum.count(ranges, &(Ranges.intersect([&1], m.evicted_slots) != []))
@@ -497,8 +560,11 @@ defmodule Macaw.Data.Source.Manager do
   a range replacement of the slots the read covered, or `{:error, reason}`, recorded as
   `{:read, id, reason}`, its slots planned again. `measured:` is what the read cost, in
   the owner's unit, observed with its rows into the cost model. A pushing source's answer
-  stating no position is `{:read, id, :no_position}`. An id not in flight is
-  `{:error, [{[:read], :unknown}]}`.
+  stating no position is `{:read, id, :no_position}`. A snapshot read's answer is handed in
+  as `Source.Push.snapshot/2` at its stated position at the next drain, so a gap or a
+  resolution change it answers closes and the increments held behind it apply; an answer
+  of another read from before a snapshot's position is superseded by it, its slots read
+  again where it holds none. An id not in flight is `{:error, [{[:read], :unknown}]}`.
   """
   @spec answer(t(), pos_integer(), {:ok, Delivery.t()} | {:error, term()}, keyword()) ::
           {:ok, t()} | {:error, [fault(), ...]}
@@ -542,21 +608,32 @@ defmodule Macaw.Data.Source.Manager do
   defp rows_of(%Delivery{rows: rows}) when is_list(rows), do: length(rows)
   defp rows_of(_delivery), do: 0
 
-  # A read that failed: recorded, and its held slots due a read again.
+  # A read that failed: recorded, and its held slots due a read again; a snapshot read
+  # asked again at the next `take_reads/1`.
   defp failed(m, read, reason) do
     stale = Ranges.union(m.stale, Ranges.intersect([read.range], m.held))
-    %{m | errors: m.errors ++ [{:read, read.id, reason}], stale: stale}
+    snapshot = if m.snapshot == read.id, do: nil, else: m.snapshot
+    %{m | errors: m.errors ++ [{:read, read.id, reason}], stale: stale, snapshot: snapshot}
   end
 
   # A pushing source's answer handed off by its position (spec/01 §4.1): the messages up
   # to it applied first; applied there, or waiting for the stream, or, the stream past it,
   # applied and the increments since replayed cut to its slots.
+  # A snapshot read's answer is handed in as a snapshot at its position; another read's
+  # answer from before the last snapshot's position is superseded by it.
+  defp handoff({%{snapshot: true} = read, %Delivery{served: %{position: p}} = d}, acc, describe) do
+    {m, messages} = acc
+    {now, later} = Enum.split_with(messages, &(position_of(&1) <= p))
+    {feed(m, now ++ [{:snapshot_read, read, d}], describe), later}
+  end
+
   defp handoff({read, %Delivery{served: %{position: p}} = d}, {m, messages}, describe) do
     {now, later} = Enum.split_with(messages, &(position_of(&1) <= p))
     m = feed(m, now, describe)
     at = Push.position(m.push)
 
     cond do
+      p < m.floor -> {m, later}
       at < p -> {%{m | answers: [{read, d} | m.answers]}, later}
       at == p -> {applied(m, read, d, describe), later}
       true -> {m |> applied(read, d, describe) |> replayed(read, p, at, describe), later}
@@ -1098,59 +1175,6 @@ defmodule Macaw.Data.Source.Manager do
   """
   @spec read(Index.t(), ({term(), pos_integer()} -> Table.view() | nil), Request.t()) ::
           {:ok, Delivery.t()} | {:error, term()}
-  def read(%Index{schema: %Schema{} = schema} = index, lookup, %Request{} = request)
-      when is_function(lookup, 1) do
-    wanted = wanted(index, request.window)
-
-    views =
-      Enum.reduce_while(index.chunks, {:ok, []}, fn {k, id, seq}, {:ok, views} ->
-        cond do
-          not wanted.(k) -> {:cont, {:ok, views}}
-          view = lookup.({id, seq}) -> {:cont, {:ok, [view | views]}}
-          true -> {:halt, {:error, {:missing, id, seq}}}
-        end
-      end)
-
-    with {:ok, views} <- views,
-         {:ok, table} <-
-           Table.from_chunks(index.header, Enum.reverse(views), sorted: index.sorted),
-         {:ok, delivery} <-
-           Delivery.new(table,
-             schema: Schema.version(schema),
-             served: served(index, request.window)
-           ) do
-      Finish.finish(delivery, %Description{schema: schema}, request)
-    end
-  end
-
-  def read(%Index{schema: nil}, _lookup, %Request{}), do: {:error, :nothing_published}
-
-  # The served facts of the slots a window reads: `capped` when a capped read held any of
-  # them, `reduced_by: :source` when the source reduced any of them itself.
-  defp served(%Index{served: served} = index, window) do
-    range = if index.whole or window == nil, do: {nil, nil}, else: outer(index.axis, window)
-
-    within? = fn fact ->
-      case Map.get(served, fact) do
-        ranges when is_list(ranges) -> Ranges.intersect([range], ranges) != []
-        _none -> false
-      end
-    end
-
-    served
-    |> Map.take([:resolution, :complete_until, :stale, :note, :position])
-    |> Map.to_list()
-    |> Kernel.++(if within?.(:capped), do: [capped: true], else: [])
-    |> Kernel.++(if within?.(:reduced_by), do: [reduced_by: :source], else: [])
-  end
-
-  defp outer(axis, window), do: Subscriptions.slots_of(axis, window, :outer)
-
-  defp wanted(%Index{whole: true}, _window), do: fn _k -> true end
-  defp wanted(%Index{}, nil), do: fn _k -> true end
-
-  defp wanted(%Index{axis: axis}, window) do
-    {lo, hi} = outer(axis, window)
-    fn k -> k != nil and (lo == nil or k >= lo) and (hi == nil or k < hi) end
-  end
+  def read(%Index{} = index, lookup, %Request{} = request) when is_function(lookup, 1),
+    do: Reader.read(index, lookup, request)
 end
