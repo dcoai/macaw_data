@@ -1508,9 +1508,10 @@ for generated number and time ranges, open ends, windows and requests, concerns?
 
 ### 5.2 Delivering a notice {#sources-change-delivery}
 
-<!-- surfex: deferred #108: delivering a notice to every manager and reader needs the runtime -->
+**A notice reaches every manager of its source's name on the host,** and every reader through them, on the page and on other pages, through the runtime's transport ([macaw_live 03 §7](https://github.com/dcoai/macaw_live/blob/main/spec/03-live-data.md#live-data-notify)): a writer announces it by the name the host maps the source under, with a notice's `what` (§5.1), and each manager applies it as `Source.Manager.notify/2`, so exactly the slots it names are read again (§6.4.4).
 
-How a notice reaches every manager of the source on a host, and every reader through them, on the page and on other pages, is the runtime's (macaw_live's), addressed per host by source name.
+- **A detector's notices (§4.5) are applied the same way:** the runtime runs its `detect/2` in a turn every `every:` over the manager's held slots and applies what it answers as a notice's ([macaw_live 03 §7.1](https://github.com/dcoai/macaw_live/blob/main/spec/03-live-data.md#live-data-detect)).
+- **A detector is host configuration, not a description field:** the host names a source's detector beside its source configuration, by source name. Its options (globs, paths, an adapter's watermark query) are how the host watches the source, which stays out of documents and descriptions (§7); a description says what its events see (`sees:`, §2.1), not how they are watched.
 
 ## 6. Running sources {#sources-running}
 

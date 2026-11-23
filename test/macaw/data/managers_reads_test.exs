@@ -357,7 +357,7 @@ defmodule Macaw.Data.ManagersReadsTest do
     assert {[], _} = Manager.take_reads(whole)
   end
 
-  @tag verifies: ["managers-poll", "sources-managers-reads"]
+  @tag verifies: ["managers-poll", "sources-managers-reads", "sources-change-delivery"]
   test "a notice refreshes exactly what it names, again after a read it lands during" do
     # A call as cheap as a row: no two slots' reads merge.
     w = world(false, Enum.to_list(0..59), cost: [call: 1, row: 1])

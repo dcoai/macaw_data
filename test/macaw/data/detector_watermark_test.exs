@@ -216,7 +216,7 @@ defmodule Macaw.Data.DetectorWatermarkTest do
 
   defp step(w, :settle), do: settle(w)
 
-  @tag verifies: ["detector-integral", "sources-detectors"]
+  @tag verifies: ["detector-integral", "sources-detectors", "sources-change-delivery"]
   property "a manager applying a detector's notices holds every window as a direct fetch answers it" do
     check all(
             initial <- list_of(integer(0..99), max_length: 30),
