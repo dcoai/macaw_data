@@ -10,7 +10,7 @@ defmodule Macaw.Data.DrainByPlaceTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Macaw.Data.{Schema, Table}
+  alias Macaw.Data.{Native, Schema, Table}
   alias Macaw.Data.Table.{Chunk, Identity}
   alias Macaw.Data.Test.{ApplyReference, AsRead}
 
@@ -57,11 +57,23 @@ defmodule Macaw.Data.DrainByPlaceTest do
       {indexed, faults_now, unheld_now, index} = Table.apply_indexed(held, change, index)
       assert AsRead.chunks(whole(indexed), chunks) == chunks
       assert {faults_now, unheld_now} == {faults, unheld}
-      assert sorted(index) == sorted(Identity.build(indexed, ["id"]))
+      same_index!(index, indexed)
     end
   end
 
   defp sorted(index), do: Macaw.Data.Table.Identity.pairs(index)
+
+  # The index kept is the one built from the table it was kept for, one pair a row. A
+  # difference names the pairs only one of them holds: of two long lists ExUnit prints 34
+  # pairs, their common start, which hid the difference macaw_data#419 saw.
+  defp same_index!(index, table) do
+    kept = sorted(index)
+    built = sorted(Identity.build(table, ["id"]))
+
+    assert kept == built,
+           "kept alone: #{inspect(kept -- built, limit: :infinity)}\n" <>
+             "built alone: #{inspect(built -- kept, limit: :infinity)}"
+  end
 
   @tag verifies: "drain-by-place"
   property "a drain over many chunks in slots builds every chunk as the reference does" do
@@ -115,4 +127,80 @@ defmodule Macaw.Data.DrainByPlaceTest do
     same!(held, change(retract: retract))
     same!(held, change(retract: retract, insert: late))
   end
+
+  # The recurrence guard of macaw_data#419/#425: the scheduled pipeline's `test-elixir` job
+  # (48d24c8, seed 540958, runner cn3) once saw the index `apply_indexed/3` kept differ from
+  # the one built from the applied table in the test above. Neither that commit nor main
+  # reproduced it at that seed on the Elixir path, and nothing in the index's upkeep reads
+  # anything but its inputs; so here late rows and retractions at and beside every chunk
+  # boundary, several drains in a row with the index carried from one to the next as a
+  # push source carries it, are held to the index built afresh, on both paths.
+  @tag verifies: "drain-by-place"
+  @tag timeout: 300_000
+  property "an index kept through drains at chunk boundaries is the index built afresh" do
+    c = Table.chunk_rows()
+
+    holdings =
+      Map.new(
+        [2 * c + 3, 3 * c - 100],
+        &{&1, table(for(id <- 0..(&1 - 1), do: row(id, id)), nil)}
+      )
+
+    check all(
+            n <- member_of(Map.keys(holdings)),
+            drains <- list_of(drain(c, n), min_length: 1, max_length: 3),
+            max_runs: 20
+          ) do
+      for path <- [fn kept -> kept.() end, &Native.elixir/1] do
+        path.(fn -> kept!(holdings[n], n, drains) end)
+      end
+    end
+  end
+
+  # One drain's late rows and retractions, each at a chunk's first or last row, or a row or
+  # half a row beside one; a late row may take an id retracted in the same drain.
+  defp drain(c, n) do
+    edge = member_of([0, c - 1, c, 2 * c - 1, 2 * c, n - 1])
+    off = member_of([-1.5, -1, -0.5, 0, 0.5, 1, 1.5])
+
+    gen all(
+          late <- list_of(tuple({edge, off, boolean()}), max_length: 12),
+          gone <- list_of(tuple({edge, integer(-2..2), boolean()}), max_length: 8)
+        ) do
+      {late, gone}
+    end
+  end
+
+  # Each drain applied in turn, its index the one the last drain kept, and that index held
+  # to the one built from the table it left.
+  defp kept!(held, n, drains) do
+    drains
+    |> Enum.with_index()
+    |> Enum.reduce({held, Identity.build(held, ["id"])}, fn {{late, gone}, d}, {table, index} ->
+      gone =
+        Enum.uniq_by(
+          for({at, by, whole?} <- gone, (id = at + by) in 0..(n - 1), do: {id, whole?}),
+          &elem(&1, 0)
+        )
+
+      ids = Enum.map(gone, &elem(&1, 0))
+      retract = for {id, whole?} <- gone, do: gone(id, whole?)
+
+      insert =
+        for {{at, by, reuse?}, i} <- Enum.with_index(late), t = max(at + by, 0) do
+          if reuse? and ids != [],
+            do: row(Enum.at(ids, rem(i, length(ids))), t),
+            else: row(1_000_000 * (d + 1) + i, t)
+        end
+
+      {applied, _faults, _unheld, index} =
+        Table.apply_indexed(table, change(retract: retract, insert: insert), index)
+
+      same_index!(index, applied)
+      {applied, index}
+    end)
+  end
+
+  defp gone(id, true), do: row(id, id)
+  defp gone(id, false), do: Map.take(row(id, id), ["id", "t"])
 end
