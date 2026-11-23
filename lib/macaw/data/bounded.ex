@@ -12,8 +12,12 @@ defmodule Macaw.Data.Bounded do
   `receive` with its reductions unchanged at every reading since. One still working is left
   to its cap, and one that worked and then waits on a server slow to answer on a loaded
   host has the whole bound again from its last work, so a slow call is never hung
-  (macaw_data#33, #67). A call with no cap has only the clock, and past it is hung
-  whatever it is doing.
+  (macaw_data#33, #67). A call waiting on the code server, its current function
+  `{:code_server, :call, 1}` as a first call of a module not yet loaded leaves it, is
+  loading code, which always answers: it is read as working, so a capped call loading code
+  is never hung, and has the whole bound again once the load answers (macaw_data#421,
+  spec/02 §6.4). A call with no cap has only the clock, and past it is hung whatever it is
+  doing.
 
   Nothing is rescued: a raise or an exit is read from the process's `:DOWN`. The process
   is spawned through `:proc_lib`, so a raise logs nothing at error level: the runtime would
@@ -94,9 +98,14 @@ defmodule Macaw.Data.Bounded do
             stop(call, {:reductions, spent})
 
           {:waiting, spent} when spent == call.spent ->
-            if now - since >= call.timeout,
-              do: stop(call, :hung),
-              else: await(call, deadline, since)
+            {loading?, spent} = loading(pid, spent)
+            call = %{call | spent: spent}
+
+            cond do
+              loading? -> await(call, deadline, now)
+              now - since >= call.timeout -> stop(call, :hung)
+              true -> await(call, deadline, since)
+            end
 
           {_working, spent} ->
             await(%{call | spent: spent}, deadline, now)
@@ -114,6 +123,22 @@ defmodule Macaw.Data.Bounded do
     case Process.info(pid, [:status, :reductions]) do
       [status: status, reductions: spent] -> {status, spent}
       nil -> nil
+    end
+  end
+
+  # Whether a waiting call waits on the code server, loading a module, which the runtime
+  # always answers, so it is working, not blocked; and its count after the asking. Asked
+  # only of a call that would otherwise count as blocked. Another process's current function
+  # is read in that process, as a signal it handles, which costs it a reduction (OTP 29),
+  # so the count read after the asking is the next reading's baseline: the asking is never
+  # taken for the call's own work, which would refresh its bound at every reading.
+  defp loading(pid, spent) do
+    loading? =
+      Process.info(pid, :current_function) == {:current_function, {:code_server, :call, 1}}
+
+    case Process.info(pid, :reductions) do
+      {:reductions, after_asking} -> {loading?, after_asking}
+      nil -> {loading?, spent}
     end
   end
 

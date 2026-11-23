@@ -70,4 +70,127 @@ defmodule Macaw.Data.BoundedTest do
       refute log =~ "[error]", log
     end
   end
+
+  describe "liveness: a call loading code is never hung (spec/02 §6.4; macaw_data#421)" do
+    # Not async (the module is not), and this matters here: the code server is suspended
+    # while a test runs, so every other process's first call of a module waits for it too.
+
+    # A module on a code path of the test's own and not loaded: a call of it waits on the
+    # code server, through `:error_handler.undefined_function/3`.
+    defp unloaded(dir) do
+      name = Module.concat(__MODULE__, "Unloaded#{System.unique_integer([:positive])}")
+      [{module, beam}] = Code.compile_string("defmodule #{inspect(name)}, do: def(f, do: :f)")
+      :code.purge(module)
+      true = :code.delete(module)
+      :code.purge(module)
+      File.write!(Path.join(dir, "#{module}.beam"), beam)
+      true = Code.prepend_path(dir)
+
+      on_exit(fn ->
+        Code.delete_path(dir)
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      false = :code.is_loaded(module)
+      module
+    end
+
+    # `thunk` under `Bounded.run/2` in a runner of its own, held until `:go`: its outcome
+    # is sent as `{:outcome, runner, outcome}`.
+    defp runner(thunk, opts) do
+      me = self()
+
+      spawn_link(fn ->
+        receive do: (:go -> send(me, {:outcome, self(), Bounded.run(thunk, opts)}))
+      end)
+    end
+
+    # A trace session on `runner`'s readings of its call, `Process.info(pid, [:status,
+    # :reductions])`: one message each, from the moment it is on.
+    defp readings(runner) do
+      session = :trace.session_create(__MODULE__, self(), [])
+      readings = [{[:_, [:status, :reductions]], [], []}]
+      1 = :trace.function(session, {:erlang, :process_info, 2}, readings, [:global])
+      on_exit(fn -> :trace.session_destroy(session) end)
+      fn -> :trace.process(session, runner, true, [:call]) end
+    end
+
+    defp wait_on_code_server(pid) do
+      case Process.info(pid, :current_function) do
+        {:current_function, {:code_server, :call, 1}} -> :ok
+        _other -> wait_on_code_server(pid)
+      end
+    end
+
+    defp reading(runner) do
+      receive do
+        {:trace, ^runner, :call, {:erlang, :process_info, [_pid, [:status, :reductions]]}} ->
+          :ok
+
+        {:outcome, ^runner, outcome} ->
+          flunk("stopped while loading code: #{inspect(outcome)}")
+      end
+    end
+
+    # Readings are 10 ms apart at least (a `receive ... after` never times out early), so
+    # with a bound of 5 ms any two readings of a call blocked between them span the bound:
+    # a call read as blocked is stopped by the second such reading, and a third is never
+    # taken. Three readings while it waits on the code server, and its answer once the
+    # server runs, show the wait read as working, whatever the host's load.
+    @tag :tmp_dir
+    @tag verifies: "derived-runner-loading"
+    test "a capped call waiting on the code server outlasts its timeout and answers", %{
+      tmp_dir: dir
+    } do
+      module = unloaded(dir)
+      me = self()
+
+      call =
+        runner(
+          fn ->
+            send(me, {:calling, self()})
+            apply(module, :f, [])
+          end,
+          reductions: 100_000_000,
+          timeout: 5
+        )
+
+      trace = readings(call)
+      code_server = Process.whereis(:code_server)
+      # Suspended by this process, so resumed by its exit too, should an assertion fail.
+      true = :erlang.suspend_process(code_server)
+      send(call, :go)
+      callee = receive do: ({:calling, pid} -> pid)
+      wait_on_code_server(callee)
+      1 = trace.()
+      for _ <- 1..3, do: reading(call)
+      true = :erlang.resume_process(code_server)
+
+      assert_receive {:outcome, ^call, {:ok, :f, _spent}}, 30_000
+    end
+
+    @tag verifies: "derived-runner-loading"
+    test "a capped call blocked in a plain receive is still hung at the same timeout" do
+      call =
+        runner(fn -> receive(do: (:never_sent -> :ok)) end,
+          reductions: 100_000_000,
+          timeout: 5
+        )
+
+      send(call, :go)
+      assert_receive {:outcome, ^call, :hung}, 30_000
+
+      # And over several readings: each asks a waiting call's current function, which the
+      # call pays for with a reduction of its own, and the asking is never taken for work.
+      call =
+        runner(fn -> receive(do: (:never_sent -> :ok)) end,
+          reductions: 100_000_000,
+          timeout: 50
+        )
+
+      send(call, :go)
+      assert_receive {:outcome, ^call, :hung}, 30_000
+    end
+  end
 end
