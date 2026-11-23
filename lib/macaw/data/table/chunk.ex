@@ -617,7 +617,7 @@ defmodule Macaw.Data.Table.Chunk do
   defp kept_columns(header, columns, runs) do
     Enum.reduce_while(header, {:ok, %{}}, fn {name, type}, {:ok, kept} ->
       case kept(Map.fetch!(columns, name), runs, type) do
-        {:ok, column} -> {:cont, {:ok, Map.put(kept, name, column)}}
+        {:ok, column} -> {:cont, {:ok, Map.put(kept, name, Column.owned(column))}}
         :repack -> {:halt, :repack}
       end
     end)

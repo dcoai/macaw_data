@@ -1005,6 +1005,42 @@ defmodule Macaw.Data.Table.Column do
   def validity({:terms, _codes, validity, _terms}), do: validity
   def validity(_column), do: nil
 
+  # -- owning -----------------------------------------------------------------------------
+
+  @doc false
+  # The column holding buffers of its own (macaw_data#417): each binary in it that is a
+  # proper slice of a larger one (`:binary.referenced_byte_size/1` past its size) copied
+  # out of it with `:binary.copy/1`, so the column's bytes are freed with it, never kept
+  # alive by, or keeping alive, another column's. A column holding no such binary is
+  # answered as it is, nothing copied; the values read are the same either way.
+  #
+  # Only the forms' buffers are walked: the binaries of the tuple a form is and the
+  # tuples inside it (a dictionary's strings, booleans, a union's children, a point's
+  # coordinates, a zoned column's zones). The values a list column or a color's terms
+  # hold are the terms given, which a cut never slices, so they are kept as they are,
+  # and not walked.
+  @spec owned(t()) :: t()
+  def owned({:list, _values} = column), do: column
+
+  def owned({:terms, codes, validity, terms}),
+    do: {:terms, owned_buffer(codes), owned_buffer(validity), terms}
+
+  def owned(column), do: if(sliced?(column), do: own(column), else: column)
+
+  defp sliced?(b) when is_binary(b), do: :binary.referenced_byte_size(b) > byte_size(b)
+  defp sliced?(t) when is_tuple(t), do: sliced_from?(t, tuple_size(t))
+  defp sliced?(_other), do: false
+
+  defp sliced_from?(_t, 0), do: false
+  defp sliced_from?(t, i), do: sliced?(elem(t, i - 1)) or sliced_from?(t, i - 1)
+
+  defp own(b) when is_binary(b), do: owned_buffer(b)
+  defp own(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.map(&own/1) |> List.to_tuple()
+  defp own(other), do: other
+
+  defp owned_buffer(b) when is_binary(b), do: if(sliced?(b), do: :binary.copy(b), else: b)
+  defp owned_buffer(other), do: other
+
   # -- slicing ----------------------------------------------------------------------------
 
   @doc false
