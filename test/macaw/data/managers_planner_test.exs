@@ -84,13 +84,23 @@ defmodule Macaw.Data.ManagersPlannerTest do
       assert sorted_disjoint?(reads)
       assert MapSet.subset?(points(gaps), points(reads))
 
-      # Nothing but a gap is read, save the slots between two gaps merged, at most the
-      # distance, and the last read's read-ahead.
-      for {read, i} <- Enum.with_index(reads), run <- Ranges.subtract([read], gaps) do
-        bound = if i == length(reads) - 1, do: max(distance, ahead), else: distance
+      # Nothing but a gap is read, save the slots between two gaps merged, each run at most
+      # the distance, and the read-ahead: one run after the last gap, ending where the reads
+      # end, at most `ahead` slots in all though a cap split it across the last reads
+      # (§6.4.2: the last read reaches ahead, then is split by the cap).
+      gap_ends = MapSet.new(gaps, &elem(&1, 1))
+      gap_starts = MapSet.new(gaps, &elem(&1, 0))
+      last_gap_end = with {_lo, hi} <- List.last(gaps), do: hi
+      reads_end = with {_lo, hi} <- List.last(reads), do: hi
 
-        assert length_of(run) <= bound,
-               "read #{inspect(read)} reads #{inspect(run)}, distance #{distance}"
+      for {lo, hi} = run <- Ranges.subtract(reads, gaps) do
+        if lo == last_gap_end do
+          assert hi == reads_end and length_of(run) <= ahead,
+                 "read-ahead #{inspect(run)} of #{inspect(reads)}, ahead #{ahead}"
+        else
+          assert lo in gap_ends and hi in gap_starts and length_of(run) <= distance,
+                 "#{inspect(reads)} reads #{inspect(run)}, distance #{distance}"
+        end
       end
 
       # A bounded read is never longer than the cap.
@@ -123,6 +133,18 @@ defmodule Macaw.Data.ManagersPlannerTest do
 
     assert Planner.plan([{3, nil}], [], cost: cost, cap: 2, ahead: 2) == {:ok, [{3, nil}]}
     assert Planner.plan(needed, [{0, 30}], cost: cost) == {:ok, []}
+  end
+
+  # The property's shrunk case at --seed 291763 (macaw_data#430): the last read reaches
+  # ahead to [0, 11), then the cap splits it, so the read-ahead {9, 11} spans the last two
+  # reads.
+  @tag verifies: ["managers-planner", "sources-managers-planner"]
+  test "the read-ahead is read before the cap splits the last read" do
+    {:ok, cost} = Cost.new(call: 0.0, row: 1.0)
+    assert Cost.merge_distance(cost, 1) == 0
+
+    assert Planner.plan([{0, 9}], [], cost: cost, rows_per_slot: 1, cap: 5, ahead: 2) ==
+             {:ok, [{0, 5}, {5, 10}, {10, 11}]}
   end
 
   @tag verifies: ["managers-planner", "sources-managers-planner"]
