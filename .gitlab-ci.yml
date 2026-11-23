@@ -191,6 +191,15 @@ stress:
     paths:
       - _build/surfex/stress-transitions.out
 
+# The stress runner's own cases, on every branch pipeline, on the image and setup `stress`
+# runs on: a script that can't run there (the image has no ps, #420) fails the merge
+# request, not the weekly schedule, which nothing else exercises.
+stress-self-test:
+  extends: .zig
+  stage: check
+  script:
+    - elixir ci/stress.exs --self-test
+
 # Without the toolchain: the build warns and passes, and every step runs its Elixir path,
 # whose tests must pass as they do with the kernels.
 test-elixir:

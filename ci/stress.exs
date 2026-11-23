@@ -289,22 +289,63 @@ defmodule Stress do
     System.halt(143)
   end
 
-  @doc "Whether the OS process `pid` (a string) is running."
-  def alive?(pid), do: match?({_, 0}, System.cmd("ps", ["-p", pid], stderr_to_stdout: true))
+  @doc """
+  How this host tells whether a pid runs: `{:proc, dir}` where `dir` (`/proc`) is a
+  procfs, else `{:ps, exe}` where `find.("ps")` finds one on PATH, else `:none`. A slim
+  image has /proc and no ps (procps), so /proc is read first (dco-tek/macaw/macaw_data#420).
+  """
+  def probe(proc \\ "/proc", find \\ &System.find_executable/1) do
+    cond do
+      File.dir?(Path.join(proc, "self")) -> {:proc, proc}
+      exe = find.("ps") -> {:ps, exe}
+      true -> :none
+    end
+  end
+
+  @doc """
+  Whether the OS process `pid` (a string) is running, read with `probe`: `{:ok, boolean}`,
+  or `{:error, why}` on a host with neither /proc nor ps, never a crash.
+  """
+  def alive(pid, probe \\ probe())
+  def alive(pid, {:proc, proc}), do: {:ok, File.dir?(Path.join(proc, pid))}
+
+  def alive(pid, {:ps, exe}),
+    do: {:ok, match?({_, 0}, System.cmd(exe, ["-p", pid], stderr_to_stdout: true))}
+
+  def alive(_pid, :none),
+    do: {:error, "no /proc and no ps on PATH: can't tell whether a run's pid still runs"}
 
   @doc """
   The roots under `tmp` whose run is gone: named `stress-<pid>-<hex>` (or a self-test's
-  `stress-self-test-<pid>-<hex>`), with `alive?.(pid)` false. Sorted paths.
+  `stress-self-test-<pid>-<hex>`), with `alive.(pid)` `{:ok, false}`. `{:ok, sorted
+  paths}`, or the first `{:error, why}` `alive` answers, once, however many roots there are.
   """
-  def stale_roots(tmp, alive? \\ &alive?/1) do
-    for name <- Enum.sort(File.ls!(tmp)),
-        [_, pid] <- [Regex.run(@root, name)],
-        File.dir?(Path.join(tmp, name)),
-        not alive?.(pid),
-        do: Path.join(tmp, name)
+  def stale_roots(tmp, alive \\ &alive/1) do
+    roots =
+      for name <- Enum.sort(File.ls!(tmp)),
+          [_, pid] <- [Regex.run(@root, name)],
+          File.dir?(Path.join(tmp, name)),
+          do: {Path.join(tmp, name), pid}
+
+    Enum.reduce_while(roots, {:ok, []}, fn {root, pid}, {:ok, stale} ->
+      case alive.(pid) do
+        {:ok, true} -> {:cont, {:ok, stale}}
+        {:ok, false} -> {:cont, {:ok, [root | stale]}}
+        {:error, why} -> {:halt, {:error, why}}
+      end
+    end)
+    |> case do
+      {:ok, stale} -> {:ok, Enum.reverse(stale)}
+      error -> error
+    end
   end
 
-  @doc "The summary's word on stale roots: `nil` when there are none."
+  @doc """
+  The summary's word on stale roots, `stale_roots/2`'s answer: `nil` when there are none,
+  and the reason when they can't be told.
+  """
+  def stale_summary({:ok, stale}), do: stale_summary(stale)
+  def stale_summary({:error, why}), do: "stress: can't list stale roots: #{why}"
   def stale_summary([]), do: nil
 
   def stale_summary(stale) do
@@ -396,11 +437,17 @@ defmodule Stress do
   end
 
   def main(["--clean-stale"]) do
-    stale = stale_roots(System.tmp_dir!())
-    Enum.each(stale, &File.rm_rf!/1)
-    IO.puts("stress: removed #{length(stale)} stale root(s)")
-    Enum.each(stale, &IO.puts("  #{&1}"))
-    0
+    case stale_roots(System.tmp_dir!()) do
+      {:ok, stale} ->
+        Enum.each(stale, &File.rm_rf!/1)
+        IO.puts("stress: removed #{length(stale)} stale root(s)")
+        Enum.each(stale, &IO.puts("  #{&1}"))
+        0
+
+      {:error, _why} = error ->
+        IO.puts(:stderr, stale_summary(error))
+        1
+    end
   end
 
   def main(argv) do
@@ -524,7 +571,15 @@ defmodule Stress do
       {"a failed run's root, and a crashed one's, is removed, and no other root", files.removed?},
       {"the self-test's own root is removed", root_removed?},
       {"stale roots are those whose pid no longer runs, self-tests' too", files.stale?},
-      {"a running pid is alive, an exited one is not", files.alive?},
+      {"a running pid is alive, an exited one is not, by this host's probe", files.alive?},
+      {"/proc is read where it is a procfs, else ps on PATH, else neither", files.probes?},
+      {"by /proc, a pid with a directory there runs and one without doesn't", files.proc?},
+      {"by ps, its exit status says whether the pid runs", files.ps?},
+      {"with neither, alive answers an error and stale roots answer it once, never a crash",
+       files.neither?},
+      {"the summary names the reason stale roots can't be told",
+       stale_summary({:error, "no ps"}) =~ "can't list stale roots: no ps" and
+         stale_summary({:ok, []}) == nil},
       {"the summary names the stale roots and --clean-stale, and says nothing of none",
        stale_summary([]) == nil and stale_summary(["/t/stress-1-0a"]) =~ "--clean-stale" and
          stale_summary(["/t/stress-1-0a"]) =~ "/t/stress-1-0a"},
@@ -647,23 +702,58 @@ defmodule Stress do
         do: File.mkdir!(Path.join(stale, name))
 
     File.write!(Path.join(stale, "stress-#{gone}-0d"), "")
-    alive? = fn p -> p == pid end
+    alive = fn p -> {:ok, p == pid} end
 
     stale? =
-      stale_roots(stale, alive?) ==
-        [Path.join(stale, "stress-#{gone}-0b"), Path.join(stale, "stress-self-test-#{gone}-0c")]
+      stale_roots(stale, alive) ==
+        {:ok,
+         [Path.join(stale, "stress-#{gone}-0b"), Path.join(stale, "stress-self-test-#{gone}-0c")]}
 
-    # A shell's pid, once it has exited, no longer runs.
+    # A shell's pid, once it has exited, no longer runs, by whichever probe this host has.
     {shell, 0} = System.cmd("sh", ["-c", "echo $$"])
-    alive_real? = alive?(pid) and not alive?(String.trim(shell))
+    alive_real? = alive(pid) == {:ok, true} and alive(String.trim(shell)) == {:ok, false}
 
-    %{
-      distinct?: distinct?,
-      refused?: refused?,
-      removed?: removed?,
-      stale?: stale?,
-      alive?: alive_real?
-    }
+    Map.merge(
+      %{
+        distinct?: distinct?,
+        refused?: refused?,
+        removed?: removed?,
+        stale?: stale?,
+        alive?: alive_real?
+      },
+      probe_cases(tmp, stale, pid, gone)
+    )
+  end
+
+  # Each probe on a host of the self-test's making, so every one is tried on every host: a
+  # procfs that is a directory holding `self`, a ps that is a script, and neither.
+  defp probe_cases(tmp, stale, pid, gone) do
+    proc = Path.join(tmp, "proc")
+    File.mkdir_p!(Path.join(proc, "self"))
+    File.mkdir!(Path.join(proc, pid))
+    bare = Path.join(tmp, "bare")
+    File.mkdir!(bare)
+    ps = Path.join(tmp, "ps")
+    File.write!(ps, "#!/bin/sh\n[ \"$1\" = -p ] && [ \"$2\" = #{pid} ]\n")
+    File.chmod!(ps, 0o755)
+    found = fn "ps" -> ps end
+    none = fn "ps" -> nil end
+
+    probes? =
+      probe(proc, none) == {:proc, proc} and probe(proc, found) == {:proc, proc} and
+        probe(bare, found) == {:ps, ps} and probe(bare, none) == :none
+
+    proc? =
+      alive(pid, {:proc, proc}) == {:ok, true} and alive(gone, {:proc, proc}) == {:ok, false}
+
+    ps? = alive(pid, {:ps, ps}) == {:ok, true} and alive(gone, {:ps, ps}) == {:ok, false}
+
+    neither? =
+      match?({:error, "no /proc and no ps" <> _}, alive(pid, :none)) and
+        stale_roots(stale, &alive(&1, :none)) == alive(pid, :none) and
+        stale_roots(bare, &alive(&1, :none)) == {:ok, []}
+
+    %{probes?: probes?, proc?: proc?, ps?: ps?, neither?: neither?}
   end
 end
 
