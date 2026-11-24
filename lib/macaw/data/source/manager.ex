@@ -244,9 +244,27 @@ defmodule Macaw.Data.Source.Manager do
 
     m
     |> feed(messages, describe)
+    |> rejudged(describe)
     |> outside_dropped()
     |> errors_taken()
     |> logged()
+  end
+
+  # A pushing source's answers left waiting for the stream handed off once more, every
+  # message drained (spec/01 §6.4.4): a snapshot handed in after one in the same drain, the
+  # snapshot read's answer at the same position or the source's own later, can have
+  # brought the holding to its position or past it, so it applies, or is superseded and
+  # dropped, now rather than waiting, its slots kept in flight, for a drain nothing calls.
+  defp rejudged(%__MODULE__{answers: []} = m, _describe), do: m
+
+  defp rejudged(%__MODULE__{answers: answers} = m, describe) do
+    {m, []} =
+      answers
+      |> Enum.reverse()
+      |> Enum.sort_by(fn {_read, d} -> d.served.position end)
+      |> Enum.reduce({%{m | answers: []}, []}, &handoff(&1, &2, describe))
+
+    m
   end
 
   # The source's messages applied (`Source.Push.drain/2`), a snapshot by itself so the

@@ -519,6 +519,73 @@ defmodule Macaw.Data.ManagersReadsTest do
     assert published(w, nil) == direct(w.truth, nil)
   end
 
+  # The property's case at seed 236165 (macaw_data#434): a whole read and the snapshot read
+  # answered at the same position, the whole read handed off first while the gap still
+  # held the stream back. It waited, and the snapshot, handed in after it in the same
+  # drain, brought the holding to its position; left waiting, it kept its slots in flight,
+  # so nothing read them and the reader of everything read only the snapshot's slots.
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  test "an answer waiting on a gap is applied in the drain whose snapshot brings the stream to it" do
+    ops = [
+      {:lose, [0]},
+      {:subscribe, 0, nil},
+      {:insert, [0]},
+      :plan,
+      {:move, 0, [35, 58]},
+      :drain,
+      :plan,
+      {:insert, [50]},
+      {:subscribe, :all, nil}
+    ]
+
+    w = Enum.reduce(ops, %{world(true, [0, 0]) | lossy: true}, &step(&2, &1))
+    assert [%{snapshot: false, range: {nil, nil}}, %{snapshot: true}] = Map.values(w.flight)
+
+    w = Enum.reduce(Map.keys(w.flight), w, fn _id, w -> step(w, {:answer, 0}) end)
+    w = step(w, :drain)
+    assert Push.refetch(Manager.push(w.m)) == nil
+    assert Manager.held(w.m) == [{nil, nil}]
+    assert published(w, nil) == direct(w.truth, nil)
+    assert published(w, [35, 58]) == direct(w.truth, [35, 58])
+    assert {[], _m} = Manager.take_reads(w.m)
+  end
+
+  @tag verifies: ["managers-gap", "sources-managers-reads"]
+  test "an answer waiting on a gap that the source's own later snapshot passes is dropped in that drain, its slots read again" do
+    w = %{world(true, Enum.to_list(0..59)) | lossy: true}
+    {:ok, m} = Manager.subscribe(w.m, :a, [30, 59], nil)
+    {_reads, w} = read_all(%{w | m: m})
+    w = w |> step({:lose, [31]}) |> increment([row(500, 32)])
+    # Planned before the gap is drained, so an ordinary read, answered past the gap.
+    {:ok, m} = Manager.subscribe(w.m, :b, [0, 9], nil)
+    {[read], m} = Manager.take_reads(m)
+    assert %{snapshot: false, range: {0, 1}} = read
+    {:ok, m} = Manager.answer(m, read.id, {:ok, answer_now(w, read)})
+    w = step(%{w | m: m}, :drain)
+    assert Push.refetch(Manager.push(w.m)) == {:gap, 1, 1}
+
+    # The source's own snapshot of a's slots, past the waiting answer.
+    w = step(w, {:lose, [75]})
+    rows = Enum.filter(w.truth, &within?(&1["t"], [30, 59]))
+
+    snap =
+      Delivery.new!(rows,
+        schema: version(),
+        served: [resolution: 1, position: w.seq, window: [30, 60]]
+      )
+
+    {:ok, m} = Manager.receive(w.m, Push.snapshot_message(w.ref, snap))
+    w = step(%{w | m: m}, :drain)
+    assert Push.refetch(Manager.push(w.m)) == nil
+
+    # The waiting answer is superseded, so b's slots are read again now.
+    {[again], m} = Manager.take_reads(w.m)
+    assert again.range == {0, 1}
+    w = %{w | m: m, flight: %{again.id => again}} |> step({:answer, 0}) |> step(:drain)
+    assert published(w, [0, 9]) == direct(w.truth, [0, 9])
+    assert published(w, [30, 59]) == direct(w.truth, [30, 59])
+  end
+
   defp lossy_gen do
     frequency([
       {8, op_gen()},
