@@ -1534,7 +1534,7 @@ the ceiling clamps a budget, reads a nil one at the ceiling and takes a page's l
 
 #### 6.2.1 Running them {#sources-running-pages-runtime}
 
-<!-- surfex: deferred #108: running managers on pages needs the page and surface runtime -->
+**macaw_live runs them** ([macaw_live 03 §2](https://github.com/dcoai/macaw_live/blob/main/spec/03-live-data.md#live-data-monitor), `Macaw.Live.Manager`): a process per source name per host holding this value, its reads in turns, its table read by readers alone. What it must meet:
 
 - **The managers run in processes,** one per source name per host (per viewer where required), their reads in turns with a liveness bound. The first render waits for a bounded time and then draws the loading state. (visualize.md C13 gap; dcotek_web.md C13.)
 - **`now` comes from the surface.** One instant per pulse keeps windows, freshness and ages consistent. (visualize.md C1.)
@@ -1716,7 +1716,7 @@ for generated holdings of number, text and category fields with missing values a
 
 ## 7. Credentials {#sources-credentials}
 
-<!-- surfex: deferred #108: the host maps a source name to its configuration in the page runtime -->
+<!-- surfex: deferred dco-tek/macaw/macaw_data#245: the host maps a source name to its configuration in the page runtime -->
 
 Credentials and source configuration never appear in documents. A page names a source; the host maps the name to a configured source (its **source configuration**). For metresis, that is a per-domain token, ideally scoped (metresis#555). (visualize.md C1, D-141; metresis.md C11.)
 
