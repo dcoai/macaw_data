@@ -35,7 +35,7 @@ defmodule Macaw.Data.Source.Finish do
   """
 
   alias Macaw.Data.{Delivery, Operations, Schema, Table, Window}
-  alias Macaw.Data.Operations.{Option, Registry}
+  alias Macaw.Data.Operations.{Option, Registry, Step}
   alias Macaw.Data.Source.{Description, Order, Request}
   alias Macaw.Data.Operations.Cache
   alias Macaw.Data.Source.Finish.{Chunked, Columns}
@@ -552,12 +552,13 @@ defmodule Macaw.Data.Source.Finish do
 
     {method, count} = count(plan, budget, length(groups) * length(numbers))
     node = node!(method, count, registry)
+    run = {node, series_context(elem(method, 0), node)}
     readings = readings(form, time, numbers)
 
     result =
       for group <- groups, field <- numbers, reduce: {:ok, MapSet.new()} do
         {:ok, kept} ->
-          with {:ok, picked} <- pick(readings, group, field, node, method),
+          with {:ok, picked} <- pick(readings, group, field, run, method),
                do: {:ok, Enum.reduce(picked, kept, &MapSet.put(&2, &1))}
 
         {:error, _faults} = error ->
@@ -606,20 +607,32 @@ defmodule Macaw.Data.Source.Finish do
     {:values, x, Map.new(numbers, &{&1, form |> read(&1) |> List.to_tuple()})}
   end
 
-  # One series' readings of one field, as the reducer's [x, y], reduced by its node: the
-  # indexes of the rows it keeps; or the reducer's fault over the readings, at the field
-  # (`{[:rows, field], reason}`). `x` is each row's position by the window field, or its
-  # place in the series without one. A table's series is read from its own columns, the
-  # window field's buffer the very positions (`Columns.series/4`), so a budget packs no
-  # reading again.
-  defp pick({:columns, table, time}, series, field, node, method),
-    do: table |> Columns.series(time, field, series) |> reduce_series(field, node, method)
+  # The context each series' run is given: the reducer's step identity, computed once for
+  # every series it reduces (`Step.identity/2`, macaw_data#422), so a delivery of many
+  # series digests it once, not once a series; a reducer that is no step is given none.
+  defp series_context(module, node) do
+    with true <- Step.step?(module),
+         {:ok, identity} <- Step.identity(module, node) do
+      %{step_identity: identity}
+    else
+      _no_identity -> %{}
+    end
+  end
 
-  defp pick({:values, x, ys}, series, field, node, method) do
+  # One series' readings of one field, as the reducer's [x, y], reduced by its node (`run`,
+  # the node and the context its run is given): the indexes of the rows it keeps; or the
+  # reducer's fault over the readings, at the field (`{[:rows, field], reason}`). `x` is
+  # each row's position by the window field, or its place in the series without one. A
+  # table's series is read from its own columns, the window field's buffer the very
+  # positions (`Columns.series/4`), so a budget packs no reading again.
+  defp pick({:columns, table, time}, series, field, run, method),
+    do: table |> Columns.series(time, field, series) |> reduce_series(field, run, method)
+
+  defp pick({:values, x, ys}, series, field, run, method) do
     y = Map.fetch!(ys, field)
     xs = if x, do: Enum.map(series, &elem(x, &1)), else: Enum.to_list(0..(length(series) - 1)//1)
 
-    reduce_series(series_table(xs, Enum.map(series, &elem(y, &1)), series), field, node, method)
+    reduce_series(series_table(xs, Enum.map(series, &elem(y, &1)), series), field, run, method)
   end
 
   # A series read by value as the reducer's table: its readings a number column
@@ -635,8 +648,8 @@ defmodule Macaw.Data.Source.Finish do
     end
   end
 
-  defp reduce_series(table, field, node, {module, _count, _per, _least}) do
-    case module.run(node, table, %{}) do
+  defp reduce_series(table, field, {node, context}, {module, _count, _per, _least}) do
+    case module.run(node, table, context) do
       %Table{} = reduced -> {:ok, Table.column(reduced, "i")}
       {:error, {_key, reason}} -> {:error, [{[:rows, field], reason}]}
     end

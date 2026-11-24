@@ -28,6 +28,13 @@ defmodule Macaw.Data.Operations.Step do
   chunk wholly inside it without `now`. A cache keys a part by
   `{Chunk.id/1, Chunk.version/1, step key}` (spec/01 §1.1.3); a gathered output chunk's id
   is `{input id, step key}`.
+
+  **The identity is computed once a run** of a step, and a caller running one step over
+  many tables (a series reduction's every series, `Macaw.Data.Source.Finish`) may compute
+  it once for them all: `identity/2`, given in the context under `:step_identity`, as
+  `:parallel` is. It is the step's own key, never part of the context the step reads, and
+  it is used only when it was computed from the very module and node run, else the
+  identity is computed again, so every key is the same either way.
   """
 
   alias Macaw.Data.Table
@@ -53,6 +60,12 @@ defmodule Macaw.Data.Operations.Step do
   `Macaw.Data.Operations.apply/4`, it is the node's fault `{[index, key], reason}`.
   """
   @type fault :: {String.t(), term()}
+
+  @typedoc """
+  A step's identity computed once (`identity/2`): the module and node it is of, the
+  digest its parts' keys hold and the digest its merge's output key holds.
+  """
+  @opaque identity :: {:step_identity, module(), map(), String.t(), String.t()}
 
   @doc "Whether `module` is a column-native step: it declares a class and its parts."
   @spec step?(module()) :: boolean()
@@ -172,7 +185,49 @@ defmodule Macaw.Data.Operations.Step do
 
     case bound do
       {:error, {_key, _reason}} = error -> error
-      bound -> parts(module, node, table, bound, Table.chunks(table))
+      bound -> parts(module, node, table, bound, Table.chunks(table), context)
+    end
+  end
+
+  @doc """
+  The step's identity for `node`, computed once (the moduledoc), for a caller running the
+  step over many tables to give each run in its context under `:step_identity`: the
+  kernel's digest of the module and the node, or of `keyed/1`'s options when the step
+  names them, which every part's key holds, and of the module and the whole node, which a
+  combine's or a global step's output key holds. `{:ok, identity}`; a node holding a term
+  that is not data has none, `{:error, {key, :not_data}}`, as `parts/4` answers it.
+  """
+  @spec identity(module(), map()) :: {:ok, identity()} | {:error, fault()}
+  def identity(module, node) when is_atom(module) and is_map(node) do
+    with {:ok, part} <- part_identity(module, node),
+         {:ok, output} <- digest(module, node) do
+      {:ok, {:step_identity, module, node, part, output}}
+    end
+  end
+
+  # The identity a caller computed for this very module and node (`identity/2`), else
+  # computed now: the same digest either way.
+  defp part_identity(module, node, %{step_identity: {:step_identity, module, node, part, _}}),
+    do: {:ok, part}
+
+  defp part_identity(module, node, _context), do: part_identity(module, node)
+
+  defp part_identity(module, node) do
+    keyed = if function_exported?(module, :keyed, 1), do: module.keyed(node), else: node
+    digest(module, keyed)
+  end
+
+  defp output_identity(module, node, %{step_identity: {:step_identity, module, node, _, output}}),
+    do: output
+
+  defp output_identity(module, node, _context),
+    do: Digest.term(%{"module" => module, "node" => node})
+
+  # The digest names the term under "node", so the node's key holding it is next.
+  defp digest(module, node) do
+    case Document.digest(%{"module" => module, "node" => node}) do
+      {:ok, digest} -> {:ok, digest}
+      {:error, [{["node", key | _], :not_data} | _]} -> {:error, {key, :not_data}}
     end
   end
 
@@ -191,11 +246,10 @@ defmodule Macaw.Data.Operations.Step do
 
   defp words(fault), do: format_error(fault)
 
-  defp parts(module, node, table, bound, views) do
+  defp parts(module, node, table, bound, views, context) do
     rows = Table.size(table)
-    keyed = if function_exported?(module, :keyed, 1), do: module.keyed(node), else: node
 
-    case Document.digest(%{"module" => module, "node" => keyed}) do
+    case part_identity(module, node, context) do
       {:ok, identity} ->
         {parts, _at} =
           Enum.map_reduce(views, 0, fn {chunk, first, count} = view, at ->
@@ -206,9 +260,8 @@ defmodule Macaw.Data.Operations.Step do
 
         {:ok, parts}
 
-      # The digest names the term under "node", so the node's key holding it is next.
-      {:error, [{["node", key | _], :not_data} | _]} ->
-        {:error, {key, :not_data}}
+      {:error, {_key, :not_data}} = error ->
+        error
     end
   end
 
@@ -331,7 +384,7 @@ defmodule Macaw.Data.Operations.Step do
   end
 
   defp at(module, node, input, keys, context) do
-    identity = Digest.term(%{"module" => module, "node" => node})
+    identity = output_identity(module, node, context)
     %{input: input, key: {identity, keys}, context: Map.take(context, module.reads())}
   end
 
