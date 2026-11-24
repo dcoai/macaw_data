@@ -201,7 +201,11 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
           timed = :"#{kernel}_timed"
           {answer, ns} = KernelTime.least(fn -> apply(Kernels, timed, args) end)
           assert answer == apply(Kernels, kernel, args)
-          assert ns < 1_000_000, "a #{n}-bucket #{kernel} took #{ns} ns of its thread's CPU"
+          # The cost it measured, a bucket's and the share of 1 ms, so a slower host shows
+          # how far it is from the rule (macaw_data#432).
+          assert ns < 1_000_000,
+                 "a #{n}-bucket #{kernel} took #{ns} ns of its thread's CPU, " <>
+                   "#{div(ns, n)} ns a bucket, #{Float.round(ns / 1_000_000, 2)} of 1 ms"
         end
       end
     end

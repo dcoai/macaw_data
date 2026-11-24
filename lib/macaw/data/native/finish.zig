@@ -25,10 +25,6 @@ const Num = union(enum) {
     int: i64,
     float: f64,
 
-    inline fn of(comptime T: type, v: T) Num {
-        return if (T == i64) .{ .int = v } else .{ .float = v };
-    }
-
     /// The nearest float, as Erlang converts an integer within int64: a fixnum by a C cast,
     /// a one-digit bignum likewise, each rounded to nearest, ties to even.
     inline fn toFloat(self: Num) Fallback!f64 {
@@ -41,15 +37,6 @@ const Num = union(enum) {
     fn finite(f: f64) Fallback!Num {
         if (!std.math.isFinite(f)) return error.Fallback;
         return .{ .float = f };
-    }
-
-    fn add(a: Num, b: Num) Fallback!Num {
-        if (a == .int and b == .int) {
-            const r = @addWithOverflow(a.int, b.int);
-            if (r[1] != 0) return error.Fallback;
-            return .{ .int = r[0] };
-        }
-        return finite(try a.toFloat() + try b.toFloat());
     }
 
     fn sub(a: Num, b: Num) Fallback!Num {
@@ -82,17 +69,6 @@ const Num = union(enum) {
         const q = @floor(f);
         if (!(q >= -9.223372036854775808e18 and q < 9.223372036854775808e18)) return error.Fallback;
         return @intFromFloat(q);
-    }
-
-    /// `a > b`, exactly, as Erlang compares numbers of either type.
-    fn gt(a: Num, b: Num) Fallback!bool {
-        if (a == .int and b == .int) return a.int > b.int;
-        if (a == .float and b == .float) return a.float > b.float;
-        // An integer and a float: exact while the integer is a float exactly.
-        const limit: i64 = 1 << 53;
-        const i = if (a == .int) a.int else b.int;
-        if (i > limit or i < -limit) return error.Fallback;
-        return (try a.toFloat()) > (try b.toFloat());
     }
 };
 
@@ -163,14 +139,17 @@ fn Finish(comptime S: type, comptime Y: type) type {
             return if (T == i64) std.mem.readInt(i64, b[at..][0..8], .little) else @bitCast(std.mem.readInt(u64, b[at..][0..8], .little));
         }
 
+        /// The bucket at `at`, its bytes bounds-checked once: every offset in it is known
+        /// when the kernel compiles.
         fn bucketAt(pc: Piece, at: usize) B {
+            const raw: *const [packed_bucket]u8 = pc.bytes[at..][0..packed_bucket];
             var ps: [4]P = undefined;
-            for (0..4) |j| {
-                const p = at + 8 + j * 20;
-                const row = std.mem.readInt(u32, pc.bytes[p..][0..4], .little);
-                ps[j] = .{ .ref = (@as(u64, pc.v) << 32) | row, .s = num(S, pc.bytes, p + 4), .y = num(Y, pc.bytes, p + 12) };
+            inline for (0..4) |j| {
+                const p = 8 + j * 20;
+                const row = std.mem.readInt(u32, raw[p..][0..4], .little);
+                ps[j] = .{ .ref = (@as(u64, pc.v) << 32) | row, .s = num(S, raw, p + 4), .y = num(Y, raw, p + 12) };
             }
-            return .{ .b = std.mem.readInt(i64, pc.bytes[at..][0..8], .little), .first = ps[0], .last = ps[1], .low = ps[2], .high = ps[3] };
+            return .{ .b = std.mem.readInt(i64, raw[0..8], .little), .first = ps[0], .last = ps[1], .low = ps[2], .high = ps[3] };
         }
 
         /// `Ladder.summary/2` over refs: the first and last by ref, the least and greatest by
@@ -255,19 +234,28 @@ fn Finish(comptime S: type, comptime Y: type) type {
 
         const Columns = struct { k: i64, lo: Num, hi: Num, extent: bool, width: i64 };
 
+        /// What `column_of/3` computes the same for every bucket: `2^k`, an integer for a
+        /// level at least 0, and `hi - lo`. Computed once, where some bucket needs them.
+        const Scale = struct { factor: Num, span: Num };
+
+        fn scaleOf(at: Columns) Fallback!Scale {
+            const factor: Num = if (at.k >= 0) blk: {
+                if (at.k > 62) return error.Fallback;
+                break :blk .{ .int = @as(i64, 1) << @intCast(at.k) };
+            } else blk: {
+                if (at.k < -1074) return error.Fallback;
+                break :blk .{ .float = std.math.ldexp(@as(f64, 1.0), @intCast(at.k)) };
+            };
+            return .{ .factor = factor, .span = try at.hi.sub(at.lo) };
+        }
+
         /// `M4`'s `column_of/3`: the pixel column bucket `b`'s start lies in, `floor((b *
         /// 2^k - lo) / (hi - lo) * width)` clamped to the columns, operation for operation;
         /// 0 for every bucket where the extent is a point or none.
-        fn column(b: i64, at: Columns) Fallback!i64 {
+        fn column(b: i64, at: Columns, sc: Scale) Fallback!i64 {
             if (!at.extent) return 0;
-            const start = if (at.k >= 0) blk: {
-                if (at.k > 62) return error.Fallback;
-                break :blk try Num.mul(.{ .int = b }, .{ .int = @as(i64, 1) << @intCast(at.k) });
-            } else blk: {
-                if (at.k < -1074) return error.Fallback;
-                break :blk try Num.mul(.{ .int = b }, .{ .float = std.math.ldexp(@as(f64, 1.0), @intCast(at.k)) });
-            };
-            const q = try Num.mul(.{ .float = try Num.div(try start.sub(at.lo), try at.hi.sub(at.lo)) }, .{ .int = at.width });
+            const start = try Num.mul(.{ .int = b }, sc.factor);
+            const q = try Num.mul(.{ .float = try Num.div(try start.sub(at.lo), sc.span) }, .{ .int = at.width });
             const f = q.float;
             if (f < 0) return 0;
             if (f >= @as(f64, @floatFromInt(at.width))) return at.width - 1;
@@ -286,6 +274,7 @@ fn Finish(comptime S: type, comptime Y: type) type {
 
             var refs = try Grow(u64).init(256);
             defer refs.deinit();
+            const sc: Scale = if (at.extent and buckets.len > 0) try scaleOf(at) else .{ .factor = .{ .int = 0 }, .span = .{ .int = 0 } };
             for (segs.slice()) |seg| {
                 if (seg.gap) {
                     try refs.push(seg.ref);
@@ -293,9 +282,9 @@ fn Finish(comptime S: type, comptime Y: type) type {
                 }
                 const run = buckets.items[seg.start .. seg.start + seg.len];
                 var held = run[0];
-                var c = try column(held.b, at);
+                var c = try column(held.b, at, sc);
                 for (run[1..]) |bk| {
-                    const next = try column(bk.b, at);
+                    const next = try column(bk.b, at, sc);
                     if (next == c) {
                         held = merge(held, bk);
                     } else {
@@ -337,16 +326,27 @@ fn Finish(comptime S: type, comptime Y: type) type {
                 const from = out.len;
                 var first = run[0].first;
                 var last = run[0].last;
-                for (run) |bk| {
+                // The run's first point leads, its slot held until it is known.
+                try out.push(point(first));
+                var ordered = true;
+                var prev: u64 = 0;
+                for (run, 0..) |bk, at| {
                     if (bk.first.ref < first.ref) first = bk.first;
                     if (bk.last.ref > last.ref) last = bk.last;
-                    try out.push(point(bk.low));
-                    try out.push(point(bk.high));
+                    const low_first = bk.low.ref <= bk.high.ref;
+                    const a = if (low_first) bk.low else bk.high;
+                    const b = if (low_first) bk.high else bk.low;
+                    if (at > 0 and a.ref < prev) ordered = false;
+                    prev = b.ref;
+                    try out.push(point(a));
+                    try out.push(point(b));
                 }
-                try out.push(point(first));
+                out.items[from] = point(first);
                 try out.push(point(last));
                 const held = out.items[from..out.len];
-                std.sort.pdq(C, held, {}, lessByRef);
+                // Buckets in ref order, as a sorted x's are, need no sort: the run's first
+                // ref is at most and its last at least every bucket's.
+                if (!ordered) std.sort.pdq(C, held, {}, lessByRef);
                 var w: usize = 0;
                 for (held[1..]) |c| {
                     if (c.ref != held[w].ref) {
@@ -423,12 +423,40 @@ fn Finish(comptime S: type, comptime Y: type) type {
             }
         }
 
-        inline fn sOf(p: C) Num {
-            return Num.of(S, p.s);
+        // Erlang's arithmetic on `S` and `Y` themselves, each operand's type known when the
+        // kernel compiles: what `Num` decides at each operation is decided once, and every
+        // result is the one `Num` answers. Two integers stay an exact integer within int64;
+        // an integer meeting a float is the nearest float; a result that is not finite, or an
+        // integer past int64, is `error.Fallback`.
+
+        inline fn float(comptime T: type, v: T) f64 {
+            return if (T == i64) @floatFromInt(v) else v;
         }
 
-        inline fn yOf(p: C) Num {
-            return Num.of(Y, p.y);
+        inline fn finite(f: f64) Fallback!f64 {
+            if (!std.math.isFinite(f)) return error.Fallback;
+            return f;
+        }
+
+        inline fn add(comptime T: type, a: T, b: T) Fallback!T {
+            if (T != i64) return finite(a + b);
+            const r = @addWithOverflow(a, b);
+            if (r[1] != 0) return error.Fallback;
+            return r[0];
+        }
+
+        inline fn sub(comptime T: type, a: T, b: T) Fallback!T {
+            if (T != i64) return finite(a - b);
+            const r = @subWithOverflow(a, b);
+            if (r[1] != 0) return error.Fallback;
+            return r[0];
+        }
+
+        /// `floor(i * every) + 1`, a bucket's first point.
+        fn edge(i: i64, every: Num) Fallback!usize {
+            const at = try Num.floorOf((try Num.mul(.{ .int = i }, every)).float);
+            if (at < 0) return error.Fallback;
+            return @intCast(at + 1);
         }
 
         /// `Reduce.lttb_run/3`: the ends kept, the interior in `count - 2` buckets of
@@ -439,36 +467,51 @@ fn Finish(comptime S: type, comptime Y: type) type {
             try refs.push(pts[0].ref);
             var a: usize = 0;
             var i: i64 = 0;
+            // `floor(i * every) + 1` for i, i + 1 and i + 2, each computed once: the bucket
+            // [from, to) and the next, [to, next_to), whose `to` is the next one's `from`.
+            var from = try edge(0, every);
+            var to = try edge(1, every);
             while (i < count - 2) : (i += 1) {
-                const from: usize = @intCast((try Num.floorOf((try Num.mul(.{ .int = i }, every)).float)) + 1);
-                const to: usize = @intCast((try Num.floorOf((try Num.mul(.{ .int = i + 1 }, every)).float)) + 1);
-                const next_to: usize = @intCast(@min((try Num.floorOf((try Num.mul(.{ .int = i + 2 }, every)).float)) + 1, len));
+                const reach = try edge(i + 2, every);
+                const next_to: usize = @min(reach, @as(usize, @intCast(len)));
+                defer {
+                    from = to;
+                    to = reach;
+                }
 
-                // The mean point of [to, next_to), summed from the integer 0.
-                var sx = Num{ .int = 0 };
-                var sy = Num{ .int = 0 };
+                // The mean point of [to, next_to), summed from the integer 0: a float sum
+                // from 0.0, as Erlang's `0 + x` converts the 0.
+                var sx: S = 0;
+                var sy: Y = 0;
                 if (next_to > pts.len or to > next_to) return error.Fallback;
                 for (pts[to..next_to]) |p| {
-                    sx = try sx.add(sOf(p));
-                    sy = try sy.add(yOf(p));
+                    sx = try add(S, sx, p.s);
+                    sy = try add(Y, sy, p.y);
                 }
-                const k = Num{ .int = @intCast(next_to - to) };
-                const cx = Num{ .float = try sx.div(k) };
-                const cy = Num{ .float = try sy.div(k) };
+                if (next_to == to) return error.Fallback;
+                const k: f64 = @floatFromInt(next_to - to);
+                const cx = try finite(float(S, sx) / k);
+                const cy = try finite(float(Y, sy) / k);
 
-                const ax = sOf(pts[a]);
-                const ay = yOf(pts[a]);
+                const ax = pts[a].s;
+                const ay = pts[a].y;
                 var best = from;
-                var best_area = Num{ .int = -1 };
                 if (to > pts.len or from > to) return error.Fallback;
-                for (pts[from..to], from..) |p, j| {
-                    // abs((ax - cx) * (y - ay) - (ax - x) * (cy - ay))
-                    const left = try (try ax.sub(cx)).mul(try yOf(p).sub(ay));
-                    const right = try (try ax.sub(sOf(p))).mul(try cy.sub(ay));
-                    const area = Num{ .float = @abs((try left.sub(right)).float) };
-                    if (try area.gt(best_area)) {
-                        best = j;
-                        best_area = area;
+                if (from < to) {
+                    // abs((ax - cx) * (y - ay) - (ax - x) * (cy - ay)): `ax - cx` and
+                    // `cy - ay` are the bucket's, the same for each of its points. The
+                    // greatest starts below every area, as Erlang's -1 does.
+                    const dx = try finite(float(S, ax) - cx);
+                    const dy = try finite(cy - float(Y, ay));
+                    var best_area: f64 = -1;
+                    for (pts[from..to], from..) |p, j| {
+                        const left = try finite(dx * float(Y, try sub(Y, p.y, ay)));
+                        const right = try finite(float(S, try sub(S, ax, p.s)) * dy);
+                        const area = @abs(try finite(left - right));
+                        if (area > best_area) {
+                            best = j;
+                            best_area = area;
+                        }
                     }
                 }
                 try refs.push(pts[best].ref);

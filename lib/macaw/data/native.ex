@@ -41,7 +41,7 @@ defmodule Macaw.Data.Native do
   # a constant, so the start of a build without the kernels never reaches the probe.
   @built Kernels.built?()
   @sync_rows 8_192
-  @finish_buckets 2_048
+  @finish_buckets 1_024
   @sync_entries 2_048
 
   @doc "Whether the native kernels are built and loaded: decided once, at the application's start."
@@ -217,8 +217,11 @@ defmodule Macaw.Data.Native do
 
   @doc """
   The most buckets a finish kernel (`m4`'s columns, `lttb`'s selection) reads on a normal
-  scheduler, #{@finish_buckets}: a few tens of nanoseconds a bucket, well within the BEAM's
-  1 ms rule; past it the kernel runs on a dirty CPU scheduler.
+  scheduler, #{@finish_buckets}. A bucket costs 50 to 60 ns of the scheduler thread's CPU
+  idle, and up to 4.5 times that with other threads sharing its core and caches: at most
+  about 300 ns measured with the suite running on the CI runners (spec/04 §4.5.4,
+  macaw_data#432), so a call at the bound stays within a third of the BEAM's 1 ms rule. Past
+  it the kernel runs on a dirty CPU scheduler.
   """
   @spec finish_buckets() :: pos_integer()
   def finish_buckets, do: @finish_buckets
