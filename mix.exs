@@ -63,6 +63,9 @@ defmodule Macaw.Data.MixProject do
       # The document kernel (macaw_compose spec/00 §4): names, vocabularies, the scan and
       # limits a schema's JSON is read through, and the digest that is its version.
       {:macaw_layers, "~> 0.5.0"},
+      # UCUM codes read as the standard defines them (spec/03 §1); macaw's rules sit on top
+      # in Macaw.Data.Unit.
+      {:ucum, "~> 0.7.0"},
       # Optional readers at the table's edge (spec/01 §1.1): a host that has either gets
       # its tensors or `Table.Reader` sources read into a table; one that has neither never
       # fetches them.

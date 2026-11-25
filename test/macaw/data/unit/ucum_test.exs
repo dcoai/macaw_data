@@ -148,7 +148,10 @@ defmodule Macaw.Data.Unit.UcumTest do
       assert Unit.parse("k[in_i]") == {:error, {:not_metric, "k", "[in_i]"}}
       assert Unit.parse("k[lb_av]") == {:error, {:not_metric, "k", "[lb_av]"}}
       assert Unit.parse("mdeg") == {:error, {:not_metric, "m", "deg"}}
-      assert Unit.parse("cd") == {:error, {:not_metric, "c", "d"}}
+      assert Unit.parse("cmin") == {:error, {:not_metric, "c", "min"}}
+      # `cd` is the candela, UCUM's seventh base unit (ucum reads it), not a centi-day.
+      assert {:ok, [%{prefix: nil, atom: "cd"}]} = Unit.parse("cd")
+      assert Unit.dimension!("cd") == %{luminous_intensity: 1}
     end
 
     @tag verifies: "units-grammar"

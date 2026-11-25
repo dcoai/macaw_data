@@ -100,6 +100,20 @@ defmodule Macaw.Data.Unit.ConversionTest do
     end
 
     @tag verifies: "units-convert"
+    test "macaw's rules hold over ucum's answers: data apart from ratios, levels apart from linear units" do
+      # ucum gives By/s Hz's dimension and dB[SPL] Pa's (UCUM's answers); macaw does not.
+      assert Ucum.dimension!("By/s") == Ucum.dimension!("Hz")
+      assert Unit.conversion("By/s", "Hz") == {:error, {:dimension, "By/s", "Hz"}}
+      assert Unit.conversion("By", "%") == {:error, {:dimension, "By", "%"}}
+      assert Ucum.dimension!("dB[SPL]") == Ucum.dimension!("Pa")
+      assert Unit.conversion("dB[SPL]", "Pa") == {:error, {:logarithmic, "dB[SPL]", "Pa"}}
+      # The byte stays the base of data here, and a decibel a tenth of a bel.
+      assert Unit.factor!("By") == {1, 1}
+      assert Unit.factor!("dB") == {1, 10}
+      assert Unit.conversion("dB/s", "B/s") == {:ok, {{1, 10}, {0, 1}}}
+    end
+
+    @tag verifies: "units-convert"
     test "other dimensions and codes that do not read are refused" do
       assert Unit.conversion("s", "By") == {:error, {:dimension, "s", "By"}}
 

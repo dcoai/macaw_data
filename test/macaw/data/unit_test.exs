@@ -28,7 +28,9 @@ defmodule Macaw.Data.UnitTest do
     @tag verifies: "units-grammar"
     test "typos and what UCUM does not say are refused, each with its reason" do
       assert Unit.parse("sec") == {:error, {:unknown_atom, "sec"}}
-      assert Unit.parse("ft") == {:error, {:unknown_atom, "ft"}}
+      # `ft` is UCUM's femtotonne; a person's `ft` is the foot, read by parse_alias/1 first.
+      assert {:ok, [%{prefix: "f", atom: "t"}]} = Unit.parse("ft")
+      assert Unit.parse_alias("ft") == {:ok, "[ft_i]"}
       assert Unit.parse("k[in_i]") == {:error, {:not_metric, "k", "[in_i]"}}
       assert Unit.parse("[in_i") == {:error, {:syntax, "[in_i"}}
       assert Unit.parse("mm[Hg") == {:error, {:syntax, "[Hg"}}
@@ -38,11 +40,11 @@ defmodule Macaw.Data.UnitTest do
       assert Unit.parse("{}") == {:error, {:syntax, "{}"}}
       assert Unit.parse("m//s") == {:error, {:syntax, "/s"}}
       assert Unit.parse(".s") == {:error, {:syntax, ".s"}}
-      assert Unit.parse("s^2") == {:error, {:syntax, "^2"}}
+      assert Unit.parse("s^2") == {:error, {:unknown_atom, "s^"}}
       assert Unit.parse("s-") == {:error, {:syntax, "-"}}
       assert Unit.parse("0") == {:error, {:syntax, "0"}}
-      assert Unit.parse("10m") == {:error, {:syntax, "m"}}
-      assert Unit.parse("(m)") == {:error, {:syntax, "(m)"}}
+      assert Unit.parse("10m") == {:error, {:unknown_atom, "10m"}}
+      assert Unit.parse("(m") == {:error, {:syntax, "(m"}}
       assert Unit.parse("") == {:error, :empty}
       refute Unit.valid?(:s)
     end

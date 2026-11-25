@@ -10,25 +10,25 @@ defmodule Macaw.Data.Unit do
   never guessed at. Every atom and prefix here is UCUM's, with UCUM's definition, checked
   against the UCUM essence table (`ucum-essence.xml`, version 2.2, 2024-06-17).
 
-  This module reads the subset of UCUM's grammar (§2.1 of the specification, *Syntax
-  rules*) that measurement data uses — products `.`, quotients `/` (left-associative,
-  §2.1.3), signed integer exponents, integer factors and `{annotation}` blocks (§2.1.5)
-  — over a fixed table of prefixes (`da h k M G T d c m u n p Ki Mi Gi Ti`) and atoms:
-  time, information, ratios, temperature, SI and customary length, area, volume and mass,
-  speed, power, energy, pressure, angle, charge, current, potential, illuminance, the
-  mole and the logarithmic bel. A symbol is matched whole before it is split into a
+  Codes are read by the `ucum` library, which gives UCUM's own answers (spec/03 §1): all of
+  UCUM's grammar (§2.1 of the specification, *Syntax rules*) over its whole essence table
+  (`Ucum.prefixes/0`, `Ucum.atoms/0`). A symbol is matched whole before it is split into a
   prefix and an atom (§2.1.4), so `min` is the minute, and a prefix is refused on an atom
-  UCUM does not call metric (`kmin`, `k[in_i]`). Parentheses and UCUM's other atoms are
-  not read; the table grows by proposal.
+  UCUM does not call metric (`kmin`, `k[in_i]`). This module is macaw's layer over it,
+  keeping macaw's stricter rules on top: data has a dimension of its own, a level never
+  meets a linear unit, a currency annotation is a currency, a person's symbol is read
+  before UCUM's reading of the same spelling, and the symbols macaw shows are its own
+  where it has fixed them (spec/03 §2–§5).
 
   A code has a dimension and an exact factor to its base (the second, the byte, the
-  meter, the gram, the kelvin, the radian, the coulomb): a rational, times a power of π
-  for a code holding the degree. So values scale between two codes of one dimension —
-  1,500 `ms` is 1.5 `s` — and convert exactly, `value × scale + offset` (`conversion/2`).
-  `Cel` and `[degF]` are UCUM's affine special units, scales with an offset: they have no
-  factor and convert by their offsets. `B` and `B[SPL]` are its logarithmic ones; each has a
-  level dimension of its own here, so a decibel scales to a bel and never to a linear
-  unit. A currency never converts: an exchange rate is data.
+  meter, the gram, the kelvin, the radian, the coulomb, the candela): a rational, times a
+  power of π for a code holding the degree. So values scale between two codes of one
+  dimension — 1,500 `ms` is 1.5 `s` — and convert exactly, `value × scale + offset`
+  (`conversion/2`). `Cel`, `[degF]` and `[degRe]` are UCUM's affine special units, scales
+  with an offset: they have no factor and convert by their offsets. UCUM's other special
+  units (`B`, `B[SPL]`, `Np`, `[pH]`, …) are levels here, each with a dimension of its
+  own, so a decibel scales to a bel and never to a linear unit. A currency never
+  converts: an exchange rate is data.
 
   A person types symbols, not codes: `parse_alias/1` reads them, and refuses an ambiguous
   one (`KB`, `gal`) naming the codes it could mean.
@@ -79,6 +79,7 @@ defmodule Macaw.Data.Unit do
           | {:unknown_atom, String.t()}
           | {:not_metric, String.t(), String.t()}
           | {:unknown_currency, String.t()}
+          | {:too_large, String.t()}
 
   @typedoc "Why `parse_alias/1` refuses a symbol."
   @type alias_reason ::
@@ -89,8 +90,14 @@ defmodule Macaw.Data.Unit do
   @type conversion_reason ::
           {:dimension | :logarithmic | :currency, code(), code()}
           | {:affine_in_term, code()}
+          | {:too_large, code()}
 
-  @typedoc "A base dimension and its exponent; `%{}` is dimensionless."
+  @typedoc """
+  A base dimension and its exponent; `%{}` is dimensionless. An arbitrary unit of UCUM's
+  (`[IU]`) and a level other than the bel's two (`Np`, `[pH]`) are each a dimension of
+  their own under a code, as `ucum` keeps an arbitrary unit: `[IU]/ml` is
+  `%{"[iU]" => 1, length: -3}`.
+  """
   @type dimension :: %{
           optional(
             :time
@@ -104,6 +111,7 @@ defmodule Macaw.Data.Unit do
             | :level
             | :sound_pressure_level
             | {:currency, String.t()}
+            | String.t()
           ) => integer()
         }
 
@@ -116,113 +124,58 @@ defmodule Macaw.Data.Unit do
   """
   @type exact :: ratio() | {pos_integer(), pos_integer(), integer()}
 
-  @typedoc "How a code's values relate to its base: by a factor, an offset or a logarithm."
+  @typedoc """
+  How a code's values relate to its base: by a factor, an offset, or a logarithm — or one
+  of UCUM's few other functions (`[p'diop]`, `%[slope]`), which are levels here as the
+  logarithms are.
+  """
   @type kind :: :linear | :affine | :logarithmic
 
-  # The dimensions of the derived SI atoms, in the bases (g, m, s, C, rad, cd).
-  @power %{mass: 1, length: 2, time: -3}
-  @energy %{mass: 1, length: 2, time: -2}
-  @pressure %{mass: 1, length: -1, time: -2}
-
-  # Each atom: its dimension, its exact factor to the base as `{n, d, k}` — n/d·πᵏ —
-  # (`nil` for an affine unit), whether UCUM calls it metric (only a metric atom takes a
-  # prefix), its display symbol, and its kind. Each factor is UCUM's definition, worked
-  # to the bases; the comment is that definition.
-  @atoms %{
-    # time
-    "s" => {%{time: 1}, {1, 1, 0}, true, "s", :linear},
-    "min" => {%{time: 1}, {60, 1, 0}, false, "min", :linear},
-    "h" => {%{time: 1}, {3_600, 1, 0}, false, "h", :linear},
-    "d" => {%{time: 1}, {86_400, 1, 0}, false, "d", :linear},
-    "Hz" => {%{time: -1}, {1, 1, 0}, true, "Hz", :linear},
-    # information
-    "By" => {%{information: 1}, {1, 1, 0}, true, "B", :linear},
-    "bit" => {%{information: 1}, {1, 8, 0}, true, "bit", :linear},
-    # dimensionless: 10*-2, 10*-6, 10*-9; the mole 6.02214076 × 10*23
-    "%" => {%{}, {1, 100, 0}, false, "%", :linear},
-    "[ppm]" => {%{}, {1, 1_000_000, 0}, false, "ppm", :linear},
-    "[ppb]" => {%{}, {1, 1_000_000_000, 0}, false, "ppb", :linear},
-    "mol" => {%{}, {602_214_076_000_000_000_000_000, 1, 0}, true, "mol", :linear},
-    # temperature: cel(1 K) and degf(5 K/9) are affine
-    "Cel" => {%{temperature: 1}, nil, true, "°C", :affine},
-    "[degF]" => {%{temperature: 1}, nil, false, "°F", :affine},
-    "K" => {%{temperature: 1}, {1, 1, 0}, true, "K", :linear},
-    # length: [in_i] 2.54 cm; [ft_i] 12 [in_i]; [yd_i] 3 [ft_i]; [mi_i] 5280 [ft_i]
-    "m" => {%{length: 1}, {1, 1, 0}, true, "m", :linear},
-    "[in_i]" => {%{length: 1}, {127, 5_000, 0}, false, "in", :linear},
-    "[ft_i]" => {%{length: 1}, {381, 1_250, 0}, false, "ft", :linear},
-    "[yd_i]" => {%{length: 1}, {1_143, 1_250, 0}, false, "yd", :linear},
-    "[mi_i]" => {%{length: 1}, {201_168, 125, 0}, false, "mi", :linear},
-    "[nmi_i]" => {%{length: 1}, {1_852, 1, 0}, false, "nmi", :linear},
-    # area: ar 100 m2; [acr_us] 160 [rd_us]2, [rd_us] 16.5 [ft_us], [ft_us] 1200/3937 m
-    "ar" => {%{length: 2}, {100, 1, 0}, true, "a", :linear},
-    "[acr_us]" => {%{length: 2}, {62_726_400_000, 15_499_969, 0}, false, "ac", :linear},
-    # volume: l dm3; [gal_us] 231 [in_i]3, [pt_us] /8, [foz_us] /128;
-    # [gal_br] 4.54609 l, [pt_br] /8, [foz_br] /160
-    "l" => {%{length: 3}, {1, 1_000, 0}, true, "l", :linear},
-    "L" => {%{length: 3}, {1, 1_000, 0}, true, "L", :linear},
-    "[gal_us]" => {%{length: 3}, {473_176_473, 125_000_000_000, 0}, false, "gal", :linear},
-    "[pt_us]" => {%{length: 3}, {473_176_473, 1_000_000_000_000, 0}, false, "pt", :linear},
-    "[foz_us]" => {%{length: 3}, {473_176_473, 16_000_000_000_000, 0}, false, "fl oz", :linear},
-    "[gal_br]" => {%{length: 3}, {454_609, 100_000_000, 0}, false, "gal", :linear},
-    "[pt_br]" => {%{length: 3}, {454_609, 800_000_000, 0}, false, "pt", :linear},
-    "[foz_br]" => {%{length: 3}, {454_609, 16_000_000_000, 0}, false, "fl oz", :linear},
-    # mass: t 1e3 kg; [lb_av] 7000 [gr], [gr] 64.79891 mg; [oz_av] /16; [stone_av] 14 lb
-    "g" => {%{mass: 1}, {1, 1, 0}, true, "g", :linear},
-    "t" => {%{mass: 1}, {1_000_000, 1, 0}, true, "t", :linear},
-    "[lb_av]" => {%{mass: 1}, {45_359_237, 100_000, 0}, false, "lb", :linear},
-    "[oz_av]" => {%{mass: 1}, {45_359_237, 1_600_000, 0}, false, "oz", :linear},
-    "[stone_av]" => {%{mass: 1}, {317_514_659, 50_000, 0}, false, "st", :linear},
-    # speed: [kn_i] [nmi_i]/h
-    "[kn_i]" => {%{length: 1, time: -1}, {463, 900, 0}, false, "kn", :linear},
-    # power: W J/s; [HP] 550 [ft_i].[lbf_av]/s, [lbf_av] [lb_av].[g], [g] 9.80665 m/s2
-    "W" => {@power, {1_000, 1, 0}, true, "W", :linear},
-    "[HP]" => {@power, {37_284_993_579_113_511, 50_000_000_000, 0}, false, "hp", :linear},
-    # energy: J N.m; cal cal_th 4.184 J; [Cal] kcal_th
-    "J" => {@energy, {1_000, 1, 0}, true, "J", :linear},
-    "cal" => {@energy, {4_184, 1, 0}, true, "cal", :linear},
-    "[Cal]" => {@energy, {4_184_000, 1, 0}, false, "Cal", :linear},
-    # pressure: Pa N/m2; bar 1e5 Pa; [psi] [lbf_av]/[in_i]2; m[Hg] 133.3220 kPa;
-    # [in_i'Hg] m[Hg].[in_i]/m
-    "Pa" => {@pressure, {1_000, 1, 0}, true, "Pa", :linear},
-    "bar" => {@pressure, {100_000_000, 1, 0}, true, "bar", :linear},
-    "[psi]" => {@pressure, {8_896_443_230_521, 1_290_320, 0}, false, "psi", :linear},
-    "m[Hg]" => {@pressure, {133_322_000, 1, 0}, true, "mHg", :linear},
-    "[in_i'Hg]" => {@pressure, {16_931_894, 5, 0}, false, "inHg", :linear},
-    # angle: rad the base; deg 2 [pi].rad/360
-    "rad" => {%{angle: 1}, {1, 1, 0}, true, "rad", :linear},
-    "deg" => {%{angle: 1}, {1, 180, 1}, false, "°", :linear},
-    # electricity: C the base; A C/s; V J/C
-    "C" => {%{charge: 1}, {1, 1, 0}, true, "C", :linear},
-    "A" => {%{charge: 1, time: -1}, {1, 1, 0}, true, "A", :linear},
-    "V" => {Map.put(@energy, :charge, -1), {1_000, 1, 0}, true, "V", :linear},
-    # light: lx lm/m2, lm cd.sr, sr rad2
-    "lx" => {%{luminous_intensity: 1, angle: 2, length: -2}, {1, 1, 0}, true, "lx", :linear},
-    # levels: B lg(1 1), B[SPL] 2lg(2 10*-5.Pa); each its own level dimension (D-155)
-    "B" => {%{level: 1}, {1, 1, 0}, true, "B", :logarithmic},
-    "B[SPL]" => {%{sound_pressure_level: 1}, {1, 1, 0}, true, "B(SPL)", :logarithmic}
+  # macaw's rules over UCUM's table (spec/03 §2, D-155): the atoms whose dimension macaw
+  # keeps differently. UCUM makes the bit dimensionless; here data is a dimension of its
+  # own. UCUM gives a bel its argument's dimension; here each of its logarithmic
+  # references is a level dimension of its own, in which a decibel is a tenth of a bel.
+  # Every other special unit of UCUM's that is not affine is a level of its own too, under
+  # its code (`level_dimension/1`). Every other atom's dimension is `Ucum.atom/1`'s.
+  @dimensions %{
+    "By" => %{information: 1},
+    "bit" => %{information: 1},
+    "B" => %{level: 1},
+    "B[SPL]" => %{sound_pressure_level: 1}
   }
 
-  # The prefixes, the two-letter ones first so `MiBy` splits as `Mi`·`By` and `dam` as
-  # `da`·`m`.
-  @prefixes [
-    {"da", {10, 1}, "da"},
-    {"Ki", {1_024, 1}, "Ki"},
-    {"Mi", {1_048_576, 1}, "Mi"},
-    {"Gi", {1_073_741_824, 1}, "Gi"},
-    {"Ti", {1_099_511_627_776, 1}, "Ti"},
-    {"h", {100, 1}, "h"},
-    {"k", {1_000, 1}, "k"},
-    {"M", {1_000_000, 1}, "M"},
-    {"G", {1_000_000_000, 1}, "G"},
-    {"T", {1_000_000_000_000, 1}, "T"},
-    {"d", {1, 10}, "d"},
-    {"c", {1, 100}, "c"},
-    {"m", {1, 1_000}, "m"},
-    {"u", {1, 1_000_000}, "µ"},
-    {"n", {1, 1_000_000_000}, "n"},
-    {"p", {1, 1_000_000_000_000}, "p"}
-  ]
+  # The byte is data's base here and 8 bits in UCUM, whose base is the bit, so a code's
+  # factor here is UCUM's times 1/8 for each data component, by its exponent.
+  @bits_per_byte 8
+
+  # A level's factor here is its prefix's alone, so a level stands in UCUM's reading as
+  # this atom of factor one, metric and dimensionless there: `dB` is read as `dbit`.
+  @level_stand_in "bit"
+
+  # The bound on a factor's numerator and denominator, in bits: ucum's (its spec/01 §6),
+  # held by macaw's own scaling of data too, so no code's factor exhausts the machine.
+  @factor_bits 65_536
+
+  # The display symbols macaw fixed before it read UCUM through `ucum` (spec/03 §5), where
+  # UCUM's print symbol differs; every other atom and prefix shows UCUM's.
+  @symbols %{
+    "[nmi_i]" => "nmi",
+    "[acr_us]" => "ac",
+    "[gal_us]" => "gal",
+    "[pt_us]" => "pt",
+    "[foz_us]" => "fl oz",
+    "[gal_br]" => "gal",
+    "[pt_br]" => "pt",
+    "[foz_br]" => "fl oz",
+    "[stone_av]" => "st",
+    "[kn_i]" => "kn",
+    "[HP]" => "hp",
+    "m[Hg]" => "mHg",
+    "[in_i'Hg]" => "inHg"
+  }
+
+  # The micro sign (U+00B5), where UCUM prints the Greek mu (U+03BC).
+  @prefix_symbols %{"u" => "µ"}
 
   @telemetry %{
     second: "s",
@@ -287,15 +240,11 @@ defmodule Macaw.Data.Unit do
 
   """
   @spec parse(String.t()) :: {:ok, [component(), ...]} | {:error, reason()}
-  def parse(""), do: {:error, :empty}
-
-  # A leading `/` divides by the whole term after it (UCUM §2.1: main-term).
-  def parse("/" <> rest) do
-    with {:ok, components} <- term(rest, 1, []),
-         do: {:ok, Enum.map(components, &%{&1 | exponent: -&1.exponent})}
+  def parse(code) when is_binary(code) do
+    with {:ok, components} <- Ucum.parse(code),
+         :ok <- known_currencies(components),
+         do: {:ok, components}
   end
-
-  def parse(code) when is_binary(code), do: term(code, 1, [])
 
   @doc "Whether a string is a code `parse/1` reads."
   @spec valid?(term()) :: boolean()
@@ -332,9 +281,10 @@ defmodule Macaw.Data.Unit do
   @doc """
   The exact factor of a code to its base: `{numerator, denominator}`, or
   `{numerator, denominator, k}` — that rational times πᵏ — for a code holding the degree,
-  or `nil` for a code holding an affine unit (`Cel`, `[degF]`), as `{:ok, factor}`;
-  `parse/1`'s `{:error, reason}` for a string that is not a code. `factor!/1` answers the
-  factor or raises.
+  or `nil` for a code holding an affine unit (`Cel`, `[degF]`, `[degRe]`), as
+  `{:ok, factor}`; `parse/1`'s `{:error, reason}` for a string that is not a code, and
+  `{:error, {:too_large, code}}` for a factor past `ucum`'s bound, 2⁶⁵⁵³⁶ (spec/03 §2).
+  `factor!/1` answers the factor or raises.
 
   ## Examples
 
@@ -346,13 +296,9 @@ defmodule Macaw.Data.Unit do
   """
   @spec factor(code()) :: {:ok, exact() | nil} | {:error, reason()}
   def factor(code) do
-    with {:ok, components} <- parsed(code) do
-      case exact_of(components) do
-        nil -> {:ok, nil}
-        {n, d, 0} -> {:ok, {n, d}}
-        exact -> {:ok, exact}
-      end
-    end
+    with {:ok, components} <- parsed(code),
+         {:ok, exact} <- exact_of(code, components),
+         do: {:ok, exact && public(exact)}
   end
 
   @doc "As `factor/1`, the factor alone, raising `Macaw.Data.Error` in `format_error/1`'s words."
@@ -417,7 +363,8 @@ defmodule Macaw.Data.Unit do
 
   @doc """
   How a code's values relate to its base (spec/03 §2): `:affine` for a code holding
-  `Cel` or `[degF]`, `:logarithmic` for one holding `B` or `B[SPL]`, else `:linear`, as
+  `Cel`, `[degF]` or `[degRe]`, `:logarithmic` for one holding a level (`B`, `B[SPL]`,
+  `Np`, any of UCUM's special units that is not affine), else `:linear`, as
   `{:ok, kind}`; `parse/1`'s `{:error, reason}` for a string that is not a code.
   `kind!/1` answers the kind or raises.
 
@@ -448,8 +395,9 @@ defmodule Macaw.Data.Unit do
   Two codes of one dimension convert by their factors. The affine units `Cel` and
   `[degF]` convert with their offsets, standing alone. A logarithmic unit converts only
   to its own level. A currency never converts. A refusal is `{:dimension, from, to}`,
-  `{:logarithmic, from, to}`, `{:currency, from, to}`, `{:affine_in_term, code}`, or the
-  reason `parse/1` refuses a code.
+  `{:logarithmic, from, to}`, `{:currency, from, to}`, `{:affine_in_term, code}`,
+  `{:too_large, code}` for a scale past `ucum`'s bound, or the reason `parse/1` refuses a
+  code.
 
   ## Examples
 
@@ -472,11 +420,40 @@ defmodule Macaw.Data.Unit do
         from == to -> {:ok, {{1, 1}, {0, 1}}}
         currencies(fc) != currencies(tc) -> {:error, {:currency, from, to}}
         dims(fc) != dims(tc) -> {:error, {mismatch(fc, tc), from, to}}
-        affine?(fc) or affine?(tc) -> affine(from, fc, to, tc)
-        true -> {:ok, {public(divide(exact_of(fc), exact_of(tc))), {0, 1}}}
+        # One macaw dimension is one UCUM dimension here, and the ratio of two codes is the
+        # same in both (the byte's base differs, the ratio doesn't), so UCUM converts it; a
+        # level within its own level by its prefixes, a decibel a tenth of a bel.
+        true -> ucum_conversion({from, fc}, {to, tc})
       end
     end
   end
+
+  defp ucum_conversion({from, fc}, {to, tc}) do
+    {ucum_from, ucum_to} = {ucum_code(from, fc), ucum_code(to, tc)}
+
+    case Ucum.conversion(ucum_from, ucum_to) do
+      {:ok, conversion} ->
+        {:ok, conversion}
+
+      # Never reached while macaw refuses a level against a linear unit first; mapped so
+      # `ucum`'s name for it never leaks (macaw_data#444).
+      {:error, {:not_linear, _ucum_from, _ucum_to}} ->
+        {:error, {:logarithmic, from, to}}
+
+      {:error, {:special_in_term, code}} ->
+        {:error, {:affine_in_term, original(code, {ucum_from, from}, {ucum_to, to})}}
+
+      {:error, {:too_large, code}} ->
+        {:error, {:too_large, original(code, {ucum_from, from}, {ucum_to, to})}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The code a caller gave for the code macaw asked `ucum` about in its place.
+  defp original(code, {code, from}, _to), do: from
+  defp original(_code, _from, {_ucum_to, to}), do: to
 
   @doc """
   A value in `from` written in `to` (spec/03 §6): `value × scale + offset` of
@@ -548,7 +525,9 @@ defmodule Macaw.Data.Unit do
   end
 
   @doc """
-  A refusal of `parse/1`, `parse_alias/1` or `conversion/2` as a line a person reads.
+  A refusal of `parse/1`, `parse_alias/1` or `conversion/2` as a line a person reads; a
+  reason of `ucum`'s that macaw passes through (`:too_large`) in `Ucum.format_error/1`'s
+  words.
 
   ## Examples
 
@@ -556,7 +535,7 @@ defmodule Macaw.Data.Unit do
       ~s|"gal" is ambiguous: [gal_us] (US gallon) or [gal_br] (imperial gallon)|
 
   """
-  @spec format_error(reason() | alias_reason() | conversion_reason()) :: String.t()
+  @spec format_error(reason() | alias_reason() | conversion_reason() | term()) :: String.t()
   def format_error({:ambiguous, symbol, choices}) do
     {last, rest} =
       choices |> Enum.map(fn {code, meaning} -> "#{code} (#{meaning})" end) |> List.pop_at(-1)
@@ -596,6 +575,9 @@ defmodule Macaw.Data.Unit do
 
   def format_error({:not_metric, prefix, atom}),
     do: "#{inspect(atom)} is not metric, so it takes no prefix (#{inspect(prefix)})"
+
+  # A reason `ucum` answers and macaw passes through, in `ucum`'s words (`:too_large`).
+  def format_error(reason), do: Ucum.format_error(reason)
 
   @doc """
   The display symbol of a code (spec/03 §5): `B` for `By`, `µs` for `us`, `°C` for
@@ -672,149 +654,16 @@ defmodule Macaw.Data.Unit do
 
   # -- reading ------------------------------------------------------------------------
 
-  # Components and the operators between them, left to right; `sign` is the exponent sign
-  # the operator before this component gives it.
-  defp term(code, sign, acc) do
-    with {:ok, component, rest} <- component(code),
-         :ok <- known_currency(component) do
-      acc = [%{component | exponent: sign * component.exponent} | acc]
-
-      case rest do
-        "" -> {:ok, Enum.reverse(acc)}
-        "." <> more -> term(more, 1, acc)
-        "/" <> more -> term(more, -1, acc)
-        _other -> {:error, {:syntax, rest}}
-      end
-    end
-  end
-
-  defp component("{" <> _ = code) do
-    with {:ok, annotation, rest} <- annotation(code),
-         do: {:ok, blank(%{annotation: annotation}), rest}
-  end
-
-  defp component(<<digit, _::binary>> = code) when digit in ?0..?9 do
-    {digits, rest} = take(code, &(&1 in ?0..?9))
-
-    case String.to_integer(digits) do
-      0 ->
-        {:error, {:syntax, code}}
-
-      factor ->
-        with {:ok, annotation, rest} <- maybe_annotation(rest),
-             do: {:ok, blank(%{factor: factor, annotation: annotation}), rest}
-    end
-  end
-
-  defp component(code) do
-    with {:ok, symbol, rest} <- symbol_run(code),
-         {:ok, prefix, atom} <- resolve(symbol),
-         {:ok, exponent, rest} <- exponent(rest),
-         {:ok, annotation, rest} <- maybe_annotation(rest) do
-      {:ok,
-       %{prefix: prefix, atom: atom, factor: nil, annotation: annotation, exponent: exponent},
-       rest}
-    end
-  end
-
   # The currency extension's annotation names a code of the ISO 4217 table (spec/03 §4).
-  defp known_currency(%{annotation: "iso4217:" <> code}) do
-    if Currency.known?(code), do: :ok, else: {:error, {:unknown_currency, code}}
+  defp known_currencies(components) do
+    Enum.find_value(components, :ok, fn
+      %{annotation: "iso4217:" <> code} ->
+        if not Currency.known?(code), do: {:error, {:unknown_currency, code}}
+
+      _component ->
+        nil
+    end)
   end
-
-  defp known_currency(_component), do: :ok
-
-  defp blank(fields),
-    do: Map.merge(%{prefix: nil, atom: nil, factor: nil, annotation: nil, exponent: 1}, fields)
-
-  # A run of letters, `%` and bracketed parts — `[` to the next `]` — so `[degF]`,
-  # `mm[Hg]` and `dB[SPL]` are each one symbol, as UCUM writes them.
-  defp symbol_run(code), do: symbol_run(code, 0)
-
-  defp symbol_run(code, n) do
-    case code do
-      <<_::binary-size(^n), c, _::binary>> when c in ?a..?z or c in ?A..?Z or c == ?% ->
-        symbol_run(code, n + 1)
-
-      <<_::binary-size(^n), ?[, rest::binary>> ->
-        case :binary.match(rest, "]") do
-          {at, 1} -> symbol_run(code, n + at + 2)
-          :nomatch -> {:error, {:syntax, binary_part(code, n, byte_size(code) - n)}}
-        end
-
-      _end when n == 0 ->
-        {:error, {:syntax, code}}
-
-      _end ->
-        {symbol, rest} = split_at(code, n)
-        {:ok, symbol, rest}
-    end
-  end
-
-  # An atom matched whole first; then a prefix and a metric atom, longest prefix first.
-  defp resolve(symbol) when is_map_key(@atoms, symbol), do: {:ok, nil, symbol}
-
-  defp resolve(symbol) do
-    split =
-      for {prefix, _factor, _symbol} <- @prefixes,
-          String.starts_with?(symbol, prefix),
-          atom = binary_part(symbol, byte_size(prefix), byte_size(symbol) - byte_size(prefix)),
-          is_map_key(@atoms, atom),
-          do: {prefix, atom}
-
-    case split do
-      [] ->
-        {:error, {:unknown_atom, symbol}}
-
-      [{prefix, atom} | _] ->
-        if metric?(atom), do: {:ok, prefix, atom}, else: {:error, {:not_metric, prefix, atom}}
-    end
-  end
-
-  defp metric?(atom), do: atom |> atom!() |> elem(2)
-
-  defp atom!(atom), do: Map.fetch!(@atoms, atom)
-
-  defp exponent(<<sign, digit, _::binary>> = code) when sign in [?+, ?-] and digit in ?0..?9 do
-    <<_sign, rest::binary>> = code
-    {digits, rest} = take(rest, &(&1 in ?0..?9))
-    n = String.to_integer(digits)
-    {:ok, if(sign == ?-, do: -n, else: n), rest}
-  end
-
-  defp exponent(<<sign, _::binary>> = code) when sign in [?+, ?-], do: {:error, {:syntax, code}}
-
-  defp exponent(<<digit, _::binary>> = code) when digit in ?0..?9 do
-    {digits, rest} = take(code, &(&1 in ?0..?9))
-    {:ok, String.to_integer(digits), rest}
-  end
-
-  defp exponent(code), do: {:ok, 1, code}
-
-  defp maybe_annotation("{" <> _ = code), do: annotation(code)
-  defp maybe_annotation(code), do: {:ok, nil, code}
-
-  # `{` text `}`, the text one or more of ASCII 33–126 except the braces (UCUM §2.1.5).
-  defp annotation("{" <> rest = code) do
-    case take(rest, &(&1 in 33..126 and &1 not in [?{, ?}])) do
-      {text, "}" <> rest} when text != "" -> {:ok, text, rest}
-      _unclosed -> {:error, {:syntax, code}}
-    end
-  end
-
-  defp take(code, keep?), do: take(code, keep?, 0)
-
-  defp take(code, keep?, n) do
-    case code do
-      <<_::binary-size(^n), c, _::binary>> ->
-        if keep?.(c), do: take(code, keep?, n + 1), else: split_at(code, n)
-
-      _end ->
-        split_at(code, n)
-    end
-  end
-
-  defp split_at(code, n), do: {binary_part(code, 0, n), binary_part(code, n, byte_size(code) - n)}
 
   # A code's components, or why it is none; a term that is no string reads as no code.
   defp parsed(code) when is_binary(code), do: parse(code)
@@ -824,46 +673,116 @@ defmodule Macaw.Data.Unit do
   defp error(reason),
     do: Macaw.Data.Error.exception(reason: reason, message: format_error(reason))
 
-  # -- factors ------------------------------------------------------------------------
+  # -- the table, with macaw's rules ----------------------------------------------------
 
-  # A code's factor as `{n, d, k}`, n/d·πᵏ, or `nil` when it holds an affine unit.
+  # An atom as macaw keeps it: `{dimension, kind, symbol}`. Every atom `Ucum.parse/1`
+  # names is in its table, so the lookup can't miss.
+  defp atom(atom) do
+    {:ok, ucum} = Ucum.atom(atom)
+    {dimension(atom, ucum), macaw_kind(ucum.kind), Map.get(@symbols, atom, ucum.symbol)}
+  end
 
-  defp component_factor(%{atom: nil, factor: nil}), do: {1, 1, 0}
-  defp component_factor(%{atom: nil, factor: n}), do: {n, 1, 0}
-
-  defp component_factor(%{atom: atom, prefix: prefix}) do
-    case atom!(atom) do
-      {_dims, nil, _metric, _symbol, _kind} -> nil
-      {_dims, exact, _metric, _symbol, _kind} -> multiply(prefix_factor(prefix), exact)
+  defp dimension(atom, %{kind: kind, dimension: dimension}) do
+    case @dimensions do
+      %{^atom => dims} -> dims
+      _others when kind == :nonlinear -> %{atom => 1}
+      _others -> dimension
     end
   end
 
-  defp prefix_factor(nil), do: {1, 1, 0}
+  # `ucum`'s `:nonlinear` is macaw's `:logarithmic` (macaw_data#444).
+  defp macaw_kind(:nonlinear), do: :logarithmic
+  defp macaw_kind(kind), do: kind
 
-  defp prefix_factor(prefix) do
-    {n, d} = @prefixes |> List.keyfind!(prefix, 0) |> elem(1)
-    {n, d, 0}
+  defp level?(%{atom: nil}), do: false
+  defp level?(%{atom: atom}), do: atom |> atom() |> elem(1) == :logarithmic
+
+  defp data?(%{atom: atom}), do: atom in ["By", "bit"]
+
+  # -- factors ------------------------------------------------------------------------
+
+  # A code's factor as `{n, d, k}`, n/d·πᵏ, `nil` when it holds an affine unit, or
+  # `ucum`'s `:too_large` past the bound: UCUM's factor of the code, a level read as its
+  # prefix alone (`ucum_code/2`), scaled from UCUM's base of data, the bit, to the byte.
+  defp exact_of(code, components) do
+    case Ucum.factor(ucum_code(code, components)) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, factor} -> per_byte(exact(factor), data_exponent(components), code)
+      {:error, {:too_large, _ucum_code}} -> {:error, {:too_large, code}}
+    end
   end
 
-  defp power({n, d, k}, e) when e >= 0, do: {Integer.pow(n, e), Integer.pow(d, e), k * e}
-  defp power({n, d, k}, e), do: {Integer.pow(d, -e), Integer.pow(n, -e), k * e}
-
-  defp multiply({a, b, j}, {c, d, k}) do
-    {n, d} = reduce({a * c, b * d})
-    {n, d, j + k}
+  # The code `ucum` is asked about in a code's place: the code itself, unless it holds a
+  # level, which is written again with each level read as the stand-in, its prefix and
+  # exponent kept, and annotations, which have no unit meaning, left out.
+  defp ucum_code(code, components) do
+    if Enum.any?(components, &level?/1), do: written_code(components), else: code
   end
+
+  defp written_code(components) do
+    {up, down} =
+      components |> Enum.flat_map(&code_parts/1) |> Enum.split_with(&(elem(&1, 1) > 0))
+
+    numerator = if up == [], do: "1", else: Enum.map_join(up, ".", &code_part/1)
+    numerator <> Enum.map_join(down, &("/" <> code_part(&1)))
+  end
+
+  defp code_parts(%{atom: nil, factor: nil}), do: []
+  defp code_parts(%{atom: nil, factor: n, exponent: e}), do: [{Integer.to_string(n), e}]
+
+  defp code_parts(%{atom: atom, prefix: prefix, exponent: e} = component) do
+    atom = if level?(component), do: @level_stand_in, else: atom
+    [{(prefix || "") <> atom, e}]
+  end
+
+  defp code_part({text, e}) when abs(e) == 1, do: text
+  defp code_part({text, e}), do: text <> Integer.to_string(abs(e))
+
+  defp data_exponent(components) do
+    for %{atom: atom, exponent: e} = component <- components,
+        atom != nil,
+        data?(component),
+        reduce: 0,
+        do: (sum -> sum + e)
+  end
+
+  # UCUM's factor over 8ᵉ for e data components, within the bound: past it when the power
+  # of two is larger than the bound and all the twos the other side can cancel.
+  defp per_byte(exact, 0, _code), do: {:ok, exact}
+
+  defp per_byte({n, d, k}, e, code) do
+    if 3 * abs(e) > 2 * @factor_bits do
+      {:error, {:too_large, code}}
+    else
+      power = Integer.pow(@bits_per_byte, abs(e))
+      {n, d} = if e > 0, do: reduce({n, d * power}), else: reduce({n * power, d})
+
+      if bits(n) > @factor_bits or bits(d) > @factor_bits,
+        do: {:error, {:too_large, code}},
+        else: {:ok, {n, d, k}}
+    end
+  end
+
+  defp bits(n) do
+    <<first, _rest::binary>> = bytes = :binary.encode_unsigned(n)
+    byte_size(bytes) * 8 - (8 - length(Integer.digits(first, 2)))
+  end
+
+  defp exact({n, d}), do: {n, d, 0}
+  defp exact({n, d, k}), do: {n, d, k}
 
   defp reduce({n, d}) do
     g = Integer.gcd(n, d)
     {div(n, g), div(d, g)}
   end
 
-  # -- conversion ---------------------------------------------------------------------
+  defp public({n, d, 0}), do: {n, d}
+  defp public(exact), do: exact
 
-  # The affine units, each as its definition to the kelvin: K = value × scale + offset.
-  @affine %{"Cel" => {{1, 1}, {27_315, 100}}, "[degF]" => {{5, 9}, {45_967, 180}}}
+  # -- dimensions and kinds -----------------------------------------------------------
 
-  # Each atom's dimension times its exponent, and each currency annotation's own.
+  # Each atom's dimension times its exponent, and each currency annotation's own. A
+  # string key (an arbitrary unit, a level of its own) adds like any other.
   defp dims(components) do
     components
     |> Enum.flat_map(fn
@@ -884,17 +803,8 @@ defmodule Macaw.Data.Unit do
   end
 
   defp atom_dims(atom, e) do
-    {dims, _factor, _metric, _symbol, _kind} = atom!(atom)
+    {dims, _kind, _symbol} = atom(atom)
     for {dim, n} <- dims, do: {dim, n * e}
-  end
-
-  defp exact_of(components) do
-    Enum.reduce_while(components, {1, 1, 0}, fn component, acc ->
-      case component_factor(component) do
-        nil -> {:halt, nil}
-        exact -> {:cont, multiply(acc, power(exact, component.exponent))}
-      end
-    end)
   end
 
   # The currencies a code holds, each `{iso4217:…}` annotation with its exponent.
@@ -905,15 +815,14 @@ defmodule Macaw.Data.Unit do
     |> Enum.sort()
   end
 
-  defp mismatch(fc, tc),
-    do:
-      if(kind_of(fc) == :logarithmic or kind_of(tc) == :logarithmic,
-        do: :logarithmic,
-        else: :dimension
-      )
+  defp mismatch(fc, tc) do
+    if logarithmic?(fc) or logarithmic?(tc), do: :logarithmic, else: :dimension
+  end
+
+  defp logarithmic?(components), do: kind_of(components) == :logarithmic
 
   defp kind_of(components) do
-    kinds = for %{atom: atom} <- components, atom != nil, do: atom |> atom!() |> elem(4)
+    kinds = for %{atom: atom} <- components, atom != nil, do: atom |> atom() |> elem(1)
 
     cond do
       :affine in kinds -> :affine
@@ -921,48 +830,6 @@ defmodule Macaw.Data.Unit do
       true -> :linear
     end
   end
-
-  defp affine?(components), do: kind_of(components) == :affine
-
-  # Two temperatures through the kelvin, each a standalone affine unit or a linear one.
-  defp affine(from, fc, to, tc) do
-    with {:ok, {fs, fo}} <- to_kelvin(from, fc),
-         {:ok, {ts, to_offset}} <- to_kelvin(to, tc) do
-      {sn, sd} = reduce({elem(fs, 0) * elem(ts, 1), elem(fs, 1) * elem(ts, 0)})
-      {on, od} = subtract(fo, to_offset)
-      offset = reduce_signed({on * elem(ts, 1), od * elem(ts, 0)})
-      {:ok, {{sn, sd}, offset}}
-    end
-  end
-
-  # A temperature code as `{scale, offset}` to the kelvin: `K = value × scale + offset`.
-  defp to_kelvin(_code, [%{atom: atom, prefix: prefix, exponent: 1}])
-       when is_map_key(@affine, atom) do
-    {{n, d}, offset} = Map.fetch!(@affine, atom)
-    {pn, pd, 0} = prefix_factor(prefix)
-    {:ok, {reduce({n * pn, d * pd}), offset}}
-  end
-
-  defp to_kelvin(code, components) do
-    case exact_of(components) do
-      nil -> {:error, {:affine_in_term, code}}
-      {n, d, 0} -> {:ok, {{n, d}, {0, 1}}}
-    end
-  end
-
-  defp subtract({a, b}, {c, d}), do: reduce_signed({a * d - c * b, b * d})
-
-  defp reduce_signed({0, _d}), do: {0, 1}
-
-  defp reduce_signed({n, d}) do
-    g = Integer.gcd(n, d)
-    {div(n, g), div(d, g)}
-  end
-
-  defp divide({a, b, j}, {c, d, k}), do: multiply({a, b, j}, {d, c, -k})
-
-  defp public({n, d, 0}), do: {n, d}
-  defp public(exact), do: exact
 
   # One rounding for an integer value and a rational scale; a float rounds as it goes.
   defp apply_conversion(value, {n, d}, {on, od}) when is_integer(value),
@@ -986,12 +853,16 @@ defmodule Macaw.Data.Unit do
     do: Integer.to_string(n) <> superscript(abs(e))
 
   defp written(%{atom: atom, prefix: prefix, exponent: e}, _annotations?) do
-    {_dims, _factor, _metric, symbol, _kind} = atom!(atom)
+    {_dims, _kind, symbol} = atom(atom)
     prefix_symbol(prefix) <> symbol <> superscript(abs(e))
   end
 
   defp prefix_symbol(nil), do: ""
-  defp prefix_symbol(prefix), do: @prefixes |> List.keyfind!(prefix, 0) |> elem(2)
+
+  defp prefix_symbol(prefix) do
+    {:ok, %{symbol: symbol}} = Ucum.prefix(prefix)
+    Map.get(@prefix_symbols, prefix, symbol)
+  end
 
   defp superscript(1), do: ""
 
