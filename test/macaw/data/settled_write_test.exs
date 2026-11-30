@@ -35,7 +35,7 @@ defmodule Macaw.Data.SettledWriteTest do
     "n" => {:number, &__MODULE__.number/1},
     "s" => {:text, &__MODULE__.text/1},
     "c" => {:category, &__MODULE__.category/1},
-    "k" => {:color, &__MODULE__.color/1}
+    "k" => {:term, &__MODULE__.color/1}
   }
 
   def number(i), do: if(rem(i, 7) == 0, do: nil, else: rem(i * 3, 11))

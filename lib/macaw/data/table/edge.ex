@@ -7,8 +7,6 @@ defmodule Macaw.Data.Table.Edge do
 
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
-  alias Macaw.Data.Schema
-
   @compile {:no_warn_undefined, [Table, Table.Reader, Nx]}
 
   # -- rows of any source -----------------------------------------------------------------
@@ -243,7 +241,6 @@ defmodule Macaw.Data.Table.Edge do
       Enum.all?(values, &temporal?/1) -> :time
       Enum.all?(values, &is_number/1) -> :number
       Enum.all?(values, &is_binary/1) -> :text
-      Enum.all?(values, &Schema.color?/1) -> :color
       Enum.all?(values, &Macaw.Data.Table.Column.point?/1) -> :point
       Enum.all?(values, &(is_atom(&1) and not is_nil(&1))) -> :category
       true -> nil

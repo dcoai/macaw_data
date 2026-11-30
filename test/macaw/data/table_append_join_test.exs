@@ -19,7 +19,7 @@ defmodule Macaw.Data.TableAppendJoinTest do
 
   @header [
     {"c", :category},
-    {"k", :color},
+    {"k", :term},
     {"p", :point},
     {"s", :text},
     {"t", :number},
@@ -33,7 +33,7 @@ defmodule Macaw.Data.TableAppendJoinTest do
   defp schema(layout) do
     fields = %{
       "c" => %{type: :category},
-      "k" => %{type: :color},
+      "k" => %{type: :term},
       "p" => %{type: :point},
       "s" => %{type: :text},
       "t" => %{type: :number},

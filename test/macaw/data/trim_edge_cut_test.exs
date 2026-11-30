@@ -34,7 +34,7 @@ defmodule Macaw.Data.TrimEdgeCutTest do
     "naive" => :time,
     "zoned" => :time,
     "date" => :time,
-    "col" => :color,
+    "col" => :term,
     "pt" => :point,
     "trm" => :term
   }

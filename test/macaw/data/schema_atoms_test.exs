@@ -18,27 +18,22 @@ defmodule Macaw.Data.SchemaAtomsTest do
   end
 
   @tag verifies: "schema-json-read"
-  test "reading an entry's color makes no atom, of a color's name, a ramp's or an unknown tag" do
-    [color, ramp, tag, op] = names = for _ <- 1..4, do: fresh()
+  test "an entry's color is read as no color: refused at its path, making no atom" do
+    [color, ramp, tag] = names = for _ <- 1..3, do: fresh()
 
     entries =
       [
         ~s({"value":"a","color":{"$color":"#{color}"}}),
-        ~s({"value":"b","color":{"$alpha":[{"$color":"#{color}"},0.5]}}),
-        ~s({"value":"c","color":{"$ramp":["#{ramp}",0.5]}}),
-        ~s({"value":"d","color":{"$#{tag}":"#{color}"}}),
-        ~s({"value":"e","color":{"$blend":[{"$#{op}":[{"$color":"x"},0.5]}]}})
+        ~s({"value":"b","color":{"$ramp":["#{ramp}",0.5]}}),
+        ~s({"value":"c","color":{"$#{tag}":"#{color}"}})
       ]
       |> Enum.join(",")
 
-    # The first three are colors and read, a ramp by any name in a theme's grammar
-    # (macaw_layers 0.3.1); the rest are no color, refused as one.
+    # A schema holds no color (macaw_data#446): every entry's color is refused by name.
     assert {:error, faults} =
              Schema.from_json(~s([["s",{"type":"category","values":[#{entries}]}]]))
 
-    assert Enum.map(faults, &elem(&1, 0)) ==
-             for(i <- 3..4, do: ["s", :values, i, :color])
-
+    assert Enum.map(faults, &elem(&1, 0)) == for(i <- 0..2, do: ["s", :values, i, "color"])
     assert made(names) == []
   end
 end

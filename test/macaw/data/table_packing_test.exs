@@ -420,7 +420,7 @@ defmodule Macaw.Data.TablePackingTest do
       tuple({constant(:category), list_of(gappy(boolean()))}),
       tuple({constant(:category), list_of(gappy(one_of([member_of([:ok, "ok"]), integer()])))}),
       tuple(
-        {constant(:color),
+        {constant(:term),
          list_of(gappy(member_of([{:color, "good"}, {:alpha, {:color, "bad"}, 0.5}])))}
       ),
       tuple({constant(:point), list_of(gappy(tuple({float(), float()})))}),

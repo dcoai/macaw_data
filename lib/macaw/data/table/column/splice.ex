@@ -10,7 +10,7 @@ defmodule Macaw.Data.Table.Column.Splice do
   #   lie (`Column.concat/1`). Packing their values is the same wherever a value lies.
   # - UTC and naive: joined where every present value shares a precision, a piece with
   #   none present sharing any.
-  # - a dictionary with no booleans beside it, and a color's terms: joined, then their
+  # - a dictionary with no booleans beside it, and a `:term` column's terms: joined, then their
   #   codes numbered again in the order the values first appear (`renumbered/1`), as
   #   packing numbers them, whatever order the pieces' dictionaries were in.
   #
@@ -97,7 +97,7 @@ defmodule Macaw.Data.Table.Column.Splice do
     end
   end
 
-  # A joined terms column (a color's, `Column.Terms`) as packing its values builds it,
+  # A joined terms column (a `:term` column's, `Column.Terms`) as packing its values builds it,
   # numbered as a dictionary is: its terms those named, in the order they first appear.
   def renumbered({:terms, codes, validity, terms}) do
     {codes, named} = first_appearance(codes, validity)

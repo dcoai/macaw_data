@@ -26,7 +26,7 @@ defmodule Macaw.Data.ChunkOnceTest do
     {"at", :time},
     {"day", :time},
     {"wall", :time},
-    {"col", :color},
+    {"col", :term},
     {"p", :point},
     {"v", :number}
   ]

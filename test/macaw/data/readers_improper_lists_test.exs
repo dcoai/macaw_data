@@ -113,7 +113,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
         identity: true,
         order: ["ok", "bad"],
         status: %{"ok" => :good, "bad" => :bad},
-        values: ["ok", %{value: "bad", color: {:color, :warning}}]
+        values: ["ok", %{value: "bad", name: "Bad"}]
       }
     })
   end
@@ -188,9 +188,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   end
 
   @tag verifies: "data-errors-readers"
-  test "Schema.from_map/1: its pairs, a pair, values, status, a color's payload" do
-    {:ok, half} = Macaw.Layers.Color.alpha({:color, :warning}, 0.5)
-
+  test "Schema.from_map/1: its pairs, a pair, values, status, an entry" do
     {:ok, map} =
       Schema.new!(%{
         "state" => %{
@@ -198,8 +196,8 @@ defmodule Macaw.Data.ReadersImproperListsTest do
           order: ["ok", "bad"],
           status: %{"ok" => :good, "bad" => :bad},
           values: [
-            %{value: "ok", color: {:color, :warning}},
-            %{value: "bad", color: half}
+            %{value: "ok", name: "OK"},
+            %{value: "bad", name: "Bad"}
           ]
         },
         "n" => %{type: :number, bounds: [0, 1]}

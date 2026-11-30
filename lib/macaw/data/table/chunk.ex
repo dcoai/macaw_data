@@ -403,7 +403,7 @@ defmodule Macaw.Data.Table.Chunk do
   # shares, else a byte a slot, a zoned column's zones renumbered in the order the kept
   # values first appear and UTC once only UTC is left, and a column of no time left the
   # UTC one packing gives; a dictionary, its codes renumbered so and its strings those
-  # they name, its booleans kept while one is left; a color's terms renumbered so; a
+  # they name, its booleans kept while one is left; a `:term` column's terms renumbered so; a
   # point's coordinates as a number column's while each is int64, or float64 with a value
   # left; and a list, whose values are as given, packed again as they lie. `:repack` for
   # a column that is none of those, for no row left, and for a chunk not packed from its
@@ -467,7 +467,7 @@ defmodule Macaw.Data.Table.Chunk do
   # (`Delta.read/2`, the window field `window`). `{:ok, chunk}` only where every splice is
   # exactly that packing: int64, float64, date, text and binary of one form; UTC and naive
   # where every present value shares a precision; a dictionary with no booleans beside it,
-  # and a color's terms, their codes renumbered in first-appearance order. `:repack` for
+  # and a `:term` column's terms, their codes renumbered in first-appearance order. `:repack` for
   # any other column, and for a chunk not packed from its own rows here (`written_from/4`).
   @spec placed(t(), term(), [{non_neg_integer(), map()}, ...]) :: {:ok, t()} | :repack
   def placed(

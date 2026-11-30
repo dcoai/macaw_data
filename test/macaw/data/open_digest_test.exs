@@ -23,7 +23,7 @@ defmodule Macaw.Data.OpenDigestTest do
     "utc" => :time,
     "naive" => :time,
     "date" => :time,
-    "col" => :color,
+    "col" => :term,
     "pt" => :point,
     "trm" => :term
   }

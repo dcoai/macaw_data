@@ -330,20 +330,18 @@ defmodule Macaw.Data.TableTest do
     end
 
     @tag verifies: "table-inference"
-    test "a column of color terms is :color; a column of CSS text is :text" do
-      red = Macaw.Layers.Color.parse!("#c62828")
-
+    test "a color is no type of data's: a column of color terms is left out, CSS text is :text" do
       rows = [
-        %{c: {:color, "good"}, l: red, x: "#c62828", n: "red", m: red},
-        %{c: {:alpha, {:color, :bad}, 0.5}, l: nil, x: "#2e7d32", n: "green", m: "#fff"},
-        %{c: nil, l: red, x: nil, n: "blue", m: nil}
+        %{c: {:color, "good"}, x: "#c62828", n: "red", m: {:color, "bad"}},
+        %{c: {:alpha, {:color, :bad}, 0.5}, x: "#2e7d32", n: "green", m: "#fff"},
+        %{c: nil, x: nil, n: "blue", m: nil}
       ]
 
-      assert Table.column_types(rows) == {:ok, %{c: :color, l: :color, x: :text, n: :text}}
+      assert Table.column_types(rows) == {:ok, %{x: :text, n: :text}}
 
-      # Packing infers it too, where no type is given.
+      # Packing holds such a column as :term, where no type is given.
       assert {:ok, table} = Table.from(rows)
-      assert Table.column_type(table, :c) == :color
+      assert Table.column_type(table, :c) == :term
       assert Table.column_type(table, :x) == :text
       assert Table.column_type(table, :m) == :term
     end
@@ -504,7 +502,7 @@ defmodule Macaw.Data.TableTest do
       # A category reads back as the string that spells it (macaw_data#16).
       assert Table.column(table, "k") == ["a", "b"]
       assert Table.column(table, "nope") == nil
-      assert Table.types() == [:number, :time, :category, :text, :color, :point, :term]
+      assert Table.types() == [:number, :time, :category, :text, :point, :term]
 
       assert Table.new([
                {"v", :number, [1, "x"]},
@@ -517,7 +515,7 @@ defmodule Macaw.Data.TableTest do
              ]) ==
                {:error,
                 [
-                  {["c", 0], {:type, :color}},
+                  {["c"], {:enum, Table.types()}},
                   {["p", 1], {:type, :point}},
                   {["t"], {:length, 2}},
                   {["v"], :duplicate},
@@ -635,8 +633,8 @@ defmodule Macaw.Data.TableTest do
       assert Table.column_type(typed, :k) == :term
       assert Table.column(typed, :k) == [:a, :b, nil]
 
-      # A string is never a color.
-      assert {:error, [{[:s, 0], {:type, :color}} | _]} = Table.from(rows, types: %{s: :color})
+      # A color is no type of data's (dco-tek/macaw/macaw#478).
+      assert {:error, [{[:s], {:enum, _types}} | _]} = Table.from(rows, types: %{s: :color})
 
       # A mixed column is a term column; a table passes through.
       {:ok, mixed} = Table.from([%{m: 1}, %{m: "x"}])

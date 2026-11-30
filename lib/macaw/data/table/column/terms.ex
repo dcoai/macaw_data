@@ -1,15 +1,15 @@
 defmodule Macaw.Data.Table.Column.Terms do
   @moduledoc false
-  # A `:color` column's packed form (spec/01 §1.1, macaw_data#235):
+  # A `:term` column's packed form (spec/01 §1.1, macaw_data#235, #447):
   #
   #   {:terms, codes, validity, terms}
   #
   # `terms` is a tuple of the column's distinct values in the order they first appear,
   # each told apart as exactly as a map key tells it (`1` and `1.0`, `0.0` and `-0.0` are
   # two), and `codes` a little-endian int32 per value into it, 0 at a missing value's
-  # slot. A color is a nested term of no fixed width, but a column repeats few of them,
-  # so each is held once and decoded by no one: a value reads back as the very term
-  # given. The tag is its own, never `:dictionary`, whose dictionary is a text column
+  # slot. A term (a map, a tuple, a color a host keeps) has no fixed width, but a column
+  # repeats few of them, so each is held once and decoded by no one: a value reads back as
+  # the very term given. The tag is its own, never `:dictionary`, whose dictionary is a text column
   # that grouping and filtering read as strings.
   #
   # A slice and a gather keep the whole tuple, as a dictionary column keeps its

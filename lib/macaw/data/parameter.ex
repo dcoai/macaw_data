@@ -6,9 +6,9 @@ defmodule Macaw.Data.Parameter do
       %{type: type, default: value | nil, values: [value] | nil,
         legal_for: {slot, field, fact} | nil, bindable: false, doc: "…"}
 
-  A parameter's `type` is a data-model type (`:time`, `:number`, `:category`, `:text`,
-  `:color` or `:point`, spec/01 §1.2), `{:document, type}` for a nested document of a
-  document type, or `:term`, a value its owner validates itself, allowed only for
+  A parameter's `type` is a data-model type (`:time`, `:number`, `:category`, `:text` or
+  `:point`, spec/01 §1.2; a color is the rendering side's, dco-tek/macaw/macaw#478),
+  `{:document, type}` for a nested document of a document type, or `:term`, a value its owner validates itself, allowed only for
   options migrated from untyped forms. `values` is a closed list of legal values;
   `legal_for` says the legal values follow from a bound slot's described schema, which
   the runtime that binds slots resolves (macaw_compose spec 05 §1.1); `bindable` says
@@ -26,14 +26,12 @@ defmodule Macaw.Data.Parameter do
 
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
-  alias Macaw.Data.Schema
-
-  @types [:time, :number, :category, :text, :color, :point]
+  @types [:time, :number, :category, :text, :point]
   @keys [:type, :default, :values, :legal_for, :bindable, :doc]
 
   @typedoc "A parameter's type."
   @type type ::
-          :time | :number | :category | :text | :color | :point | {:document, atom()} | :term
+          :time | :number | :category | :text | :point | {:document, atom()} | :term
 
   @typedoc "A parameter."
   @type t :: %{
@@ -126,9 +124,7 @@ defmodule Macaw.Data.Parameter do
   @doc """
   Whether a value is one of a type: a `DateTime` for `:time`, a number for `:number`, a
   string, an atom (other than `nil`, `true` and `false`) or a number for `:category`, a
-  string for `:text`, a data color for `:color` (a color term, a literal
-  `%Macaw.Layers.Color{}` or a typed color, `Macaw.Data.Schema.color?/1`; a string is never
-  one), a `{longitude, latitude}` pair for `:point`, a map for `{:document, type}`, anything
+  string for `:text`, a `{longitude, latitude}` pair for `:point`, a map for `{:document, type}`, anything
   for `:term`. `nil` is no value of any type but `:term`.
 
   Given a parameter instead of a type, a value is read as of the parameter's type, and
@@ -153,7 +149,6 @@ defmodule Macaw.Data.Parameter do
     do: is_binary(value) or is_number(value) or (is_atom(value) and not is_boolean(value))
 
   def conforms?(:text, value), do: is_binary(value)
-  def conforms?(:color, value), do: Schema.color?(value)
 
   def conforms?(:point, {lon, lat}) when is_number(lon) and is_number(lat),
     do: lon >= -180 and lon <= 180 and lat >= -90 and lat <= 90

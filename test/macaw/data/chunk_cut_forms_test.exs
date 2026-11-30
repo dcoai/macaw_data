@@ -44,7 +44,7 @@ defmodule Macaw.Data.ChunkCutFormsTest do
     "bin" => :text,
     "pt" => :point,
     "pt_f" => :point,
-    "col" => :color,
+    "col" => :term,
     "trm" => :term,
     "mixed_kinds" => :time,
     "cat_b" => :category,

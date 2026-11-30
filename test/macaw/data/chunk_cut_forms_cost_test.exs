@@ -31,7 +31,7 @@ defmodule Macaw.Data.ChunkCutFormsCostTest do
 
   defp value(:binary, i), do: <<255, i::32>>
   defp value(:point, i), do: {i, rem(i, 7)}
-  defp value(:color, i), do: {:series, rem(i, 5) + 1}
+  defp value(:terms, i), do: {:series, rem(i, 5) + 1}
 
   defp value(:list, i),
     do: if(rem(i, 2) == 0, do: DateTime.add(@t0, i), else: Date.add(~D[2026-01-01], i))
@@ -42,7 +42,7 @@ defmodule Macaw.Data.ChunkCutFormsCostTest do
   defp type(form) when form in [:zoned, :mixed_utc, :mixed_naive, :list], do: :time
   defp type(:binary), do: :text
   defp type(:point), do: :point
-  defp type(:color), do: :color
+  defp type(:terms), do: :term
   defp type(:category_bool), do: :category
   defp type(_form), do: :number
 
@@ -71,8 +71,8 @@ defmodule Macaw.Data.ChunkCutFormsCostTest do
 
   # Measured 2026-11-18 on the Elixir path, reductions beyond the int64 column's cut
   # (1,255,731, most of it finding the 1,000 rows and reading each): zoned 167,217, UTC of
-  # mixed precision 362,766, naive so 510,789, binary 63,688, a point 386,357, a color
-  # 101,410, a list 4,241,938 (its terms hashed one by one), a category beside booleans
+  # mixed precision 362,766, naive so 510,789, binary 63,688, a point 386,357, a term
+  # column's terms 101,410, a list 4,241,938 (its terms hashed one by one), a category beside booleans
   # 293,411, integral numbers 116,531. Before macaw_data#362, each packed the chunk again:
   # 779,255, 1,038,808, 1,202,818, 575,717, 1,018,391, 689,436, 5,270,005, 749,446 and
   # 684,570.
@@ -82,7 +82,7 @@ defmodule Macaw.Data.ChunkCutFormsCostTest do
     mixed_naive: 750_000,
     binary: 300_000,
     point: 650_000,
-    color: 350_000,
+    terms: 350_000,
     list: 4_700_000,
     category_bool: 500_000,
     integral: 350_000

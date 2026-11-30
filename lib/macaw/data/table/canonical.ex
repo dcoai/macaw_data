@@ -98,7 +98,7 @@ defmodule Macaw.Data.Table.Canonical do
     {tags, :binary.copy(<<0::64>>, n), points(tags, coordinates(xs, n), coordinates(ys, n))}
   end
 
-  # A terms column's values (a color column's, macaw_data#235) are read as `value/1` reads
+  # A terms column's values (a `:term` column's, macaw_data#235, #447) are read as `value/1` reads
   # each: every distinct term's tag, word and bytes once a call, repeated by code, as a
   # zoned column's zones are.
   def streams({:terms, codes, validity, terms}, n) do

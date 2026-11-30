@@ -40,7 +40,7 @@ defmodule Macaw.Data.Derived.EngineContextTest do
            state: %{
              type: :category,
              values: [
-               %{value: :ok, name: "OK", color: Macaw.Layers.Color.parse!("#2e7d32")},
+               %{value: :ok, name: "OK"},
                :down
              ],
              status: %{ok: :good}
@@ -101,11 +101,7 @@ defmodule Macaw.Data.Derived.EngineContextTest do
                      "state" => %{
                        "type" => :category,
                        "values" => [
-                         %{
-                           "value" => "ok",
-                           "name" => "OK",
-                           "color" => Macaw.Layers.Color.parse!("#2e7d32")
-                         },
+                         %{"value" => "ok", "name" => "OK"},
                          "down"
                        ],
                        "status" => %{"ok" => "good"}
@@ -151,44 +147,31 @@ defmodule Macaw.Data.Derived.EngineContextTest do
       assert Delivery.rows!(Engine.outputs(engine)[["a"]]) == [%{"n" => 7}]
     end
 
-    # Typed colors and literal colors in the rows and in the context's schema reach the
-    # function as the terms they are, never respelled by its literals' rule (#29, #30).
+    # A `:term` column's values (a tuple, a map, a color a host keeps) reach the function as
+    # the terms they are, never respelled by its literals' rule (#29, #30, #447).
     @tag verifies: ["derived-engine-run", "derived-argument", "derived-context-facts"]
-    test "a color reaches a function as the term it is, in its rows and its context" do
-      green = Macaw.Layers.Color.parse!("#2e7d32")
-      bad = {:alpha, {:color, "bad"}, 0.5}
+    test "a term reaches a function as the term it is, in its rows" do
+      tuple = {:alpha, {:color, "bad"}, 0.5}
+      map = %{"r" => 46, g: [125, 50]}
 
       schema =
         Schema.new!(%{
           t: %{type: :number, window: true},
           host: %{type: :category, identity: true},
-          state: %{
-            type: :category,
-            values: [%{value: :ok, color: green}, %{value: :down, color: bad}]
-          },
-          c: %{type: :color}
+          state: %{type: :category, values: [%{value: :ok, name: "OK"}, :down]},
+          c: %{type: :term}
         })
 
-      rows = [%{t: 1, host: "a", c: {:color, "good"}}, %{t: 2, host: "b", c: green}]
-
-      colors = %{
-        n: %{type: :number},
-        typed: %{type: :color},
-        literal: %{type: :color},
-        entry: %{type: :color},
-        nested: %{type: :color}
-      }
+      rows = [%{t: 1, host: "a", c: tuple}, %{t: 2, host: "b", c: map}]
+      terms = %{n: %{type: :number}, first: %{type: :term}, second: %{type: :term}}
 
       elixir = ~S"""
-      fn %{hosts: rows}, c ->
-        [ok, down] = c["inputs"]["hosts"]["schema"]["state"]["values"]
-
-        [%{n: 1, typed: Enum.at(rows, 0).c, literal: Enum.at(rows, 1).c,
-           entry: ok["color"], nested: down["color"]}]
+      fn %{hosts: rows}, _c ->
+        [%{n: 1, first: Enum.at(rows, 0).c, second: Enum.at(rows, 1).c}]
       end
       """
 
-      stored = Derived.new!(id: :a, from: [hosts: nil], schema: colors, elixir: elixir)
+      stored = Derived.new!(id: :a, from: [hosts: nil], schema: terms, elixir: elixir)
 
       hosted =
         Derived.new!(id: :b, from: [hosts: nil], schema: %{n: %{type: :number}}, function: :seen)
@@ -201,20 +184,14 @@ defmodule Macaw.Data.Derived.EngineContextTest do
       assert Engine.faults(engine) == %{}
 
       assert Delivery.rows!(Engine.outputs(engine)[["a"]]) == [
-               %{
-                 "n" => 1,
-                 "typed" => {:color, "good"},
-                 "literal" => green,
-                 "entry" => green,
-                 "nested" => bad
-               }
+               %{"n" => 1, "first" => tuple, "second" => map}
              ]
 
       assert_received {:context, %{"hosts" => ^rows}, context}
 
       assert context["inputs"]["hosts"]["schema"]["state"]["values"] == [
-               %{"value" => "ok", "color" => green},
-               %{"value" => "down", "color" => bad}
+               %{"value" => "ok", "name" => "OK"},
+               "down"
              ]
     end
 

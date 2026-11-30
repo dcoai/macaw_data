@@ -137,7 +137,6 @@ defmodule Macaw.Data.Fault do
   defp type_words(:number), do: "a number"
   defp type_words(:category), do: "a category: an atom or a string"
   defp type_words(:text), do: "text: a string"
-  defp type_words(:color), do: "a data color, a color term"
   defp type_words(:point), do: "a point: {x, y}, two numbers"
   defp type_words(:term), do: "data: no function, PID, reference or port"
   defp type_words(:window), do: "a window: {from, to}, from not after to"

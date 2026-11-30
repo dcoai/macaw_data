@@ -878,7 +878,7 @@ defmodule Macaw.Data.Derived do
   defp typed?(:number, value), do: is_number(value)
   defp typed?(:time, value), do: Window.instant?(value)
   defp typed?(:text, value), do: is_binary(value)
-  defp typed?(:color, value), do: Schema.color?(value)
+  defp typed?(:term, _value), do: true
   defp typed?(:point, {lon, lat}), do: is_number(lon) and is_number(lat)
   defp typed?(:point, _value), do: false
 

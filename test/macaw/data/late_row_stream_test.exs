@@ -24,7 +24,7 @@ defmodule Macaw.Data.LateRowStreamTest do
     {"b", :category},
     {"u", :time},
     {"day", :time},
-    {"k", :color},
+    {"k", :term},
     {"v", :number}
   ]
 
@@ -36,7 +36,7 @@ defmodule Macaw.Data.LateRowStreamTest do
             "b" => %{type: :category},
             "u" => %{type: :time},
             "day" => %{type: :time},
-            "k" => %{type: :color},
+            "k" => %{type: :term},
             "v" => %{type: :number}
           })
 

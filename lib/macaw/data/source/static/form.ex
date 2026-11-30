@@ -17,7 +17,7 @@ defmodule Macaw.Data.Source.Static.Form do
 
   alias Macaw.Data.{Delivery, Parameter, Schema, Table}
   alias Macaw.Data.Source.{Description, Static}
-  alias Macaw.Layers.{Color, Fault, Version, Vocabulary}
+  alias Macaw.Layers.{Fault, Version, Vocabulary}
   alias Macaw.Layers.Form, as: Adapter
 
   @stamp Version.stamp()
@@ -59,11 +59,10 @@ defmodule Macaw.Data.Source.Static.Form do
                      ])
   @capability_table Vocabulary.table(Description.capabilities())
   @parameter_table Vocabulary.table(Parameter.keys())
-  @type_table Vocabulary.table([:time, :number, :category, :text, :color, :point, :term])
-  @column_types Vocabulary.table([:time, :number, :category, :text, :color, :point, :term])
+  @type_table Vocabulary.table([:time, :number, :category, :text, :point, :term])
+  @column_types Vocabulary.table([:time, :number, :category, :text, :point, :term])
 
   @tags ~w($time $naive $date $duration $point)
-  @color_tags Color.Form.tags()
 
   # -- writing ------------------------------------------------------------------------------
 
@@ -230,16 +229,7 @@ defmodule Macaw.Data.Source.Static.Form do
     end)
   end
 
-  defp encode(term, path, acc) do
-    if Schema.color?(term) do
-      case Color.Form.encode_value(term) do
-        {:ok, form} -> {form, acc}
-        :default -> {nil, [{path, {:type, :term}} | acc]}
-      end
-    else
-      {nil, [{path, {:type, :term}} | acc]}
-    end
-  end
+  defp encode(_term, path, acc), do: {nil, [{path, {:type, :term}} | acc]}
 
   # A key as a string, one that starts with `$` written with a second, so no key reads as a
   # tag.
@@ -610,25 +600,11 @@ defmodule Macaw.Data.Source.Static.Form do
 
   defp tagged("$point", [x, y], _path) when is_number(x) and is_number(y), do: {:ok, {x, y}}
 
-  defp tagged(tag, payload, path) when tag in @color_tags do
-    with {payload, []} <- color_payload(payload, path),
-         {:ok, color} <- Color.Form.decode_value(tag, payload) do
-      {:ok, color}
-    else
-      _unread -> :error
-    end
-  end
-
   defp tagged(_tag, _payload, _path), do: :error
-
-  # A color's operands are colors in their own forms, read inside out.
-  defp color_payload(list, path) when is_proper_list(list), do: decoded(list, path, [])
-  defp color_payload(%{} = form, path), do: decoded(form, path, [])
-  defp color_payload(payload, _path), do: {payload, []}
 
   defp ok({:ok, value}), do: {:ok, value}
   defp ok({:error, _reason}), do: :error
 
   @doc false
-  def tags, do: @tags ++ @color_tags
+  def tags, do: @tags
 end

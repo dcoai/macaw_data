@@ -23,8 +23,8 @@ defmodule Macaw.Data.DeliveryTest do
     assert Delivery.new!(table) |> Delivery.table!() == table
     assert Delivery.rows!(Delivery.new!(table)) == [%{v: 1}, %{v: 2}]
 
-    typed = Delivery.new!([%{c: Macaw.Layers.Color.parse!("#fff")}], types: %{c: :color})
-    assert Table.column_type(typed |> Delivery.table!(), :c) == :color
+    typed = Delivery.new!([%{c: {:color, "good"}}], types: %{c: :term})
+    assert Table.column_type(typed |> Delivery.table!(), :c) == :term
 
     # A value its declared type doesn't hold is the packing's fault, not the delivery's.
     late = Delivery.new!([%{t: "later"}], types: %{t: :time})

@@ -39,11 +39,10 @@ defmodule Macaw.Data.TablePackedColumnsTest do
     text: [:text, :binary, :any],
     category: [:category, :booleans, :bool],
     point: [:point],
-    color: [:color],
-    term: [:term]
+    term: [:term, :terms]
   }
 
-  @colors [{:color, :red}, {:color, :blue}, {:ramp, :viridis, 0.5}, {:series, 3}]
+  @terms [{:color, :red}, {:color, :blue}, {:ramp, :viridis, 0.5}, {:series, 3}]
 
   defp one(kind) do
     case kind do
@@ -101,8 +100,8 @@ defmodule Macaw.Data.TablePackedColumnsTest do
       :point ->
         tuple({integer(-50..50), one_of([integer(-9..9), Gen.float(min: -1.0, max: 1.0)])})
 
-      :color ->
-        member_of(@colors)
+      :terms ->
+        member_of(@terms)
 
       :term ->
         one_of([integer(), atom(:alphanumeric), tuple({integer(), constant(:x)})])
@@ -296,7 +295,7 @@ defmodule Macaw.Data.TablePackedColumnsTest do
           {"c", :category, Enum.map(1..n, &Enum.at(["a", "b", true], rem(&1, 3)))},
           {"o", :category, Enum.map(1..n, &(rem(&1, 3) == 0))},
           {"p", :point, Enum.map(1..n, &{&1, &1 * 0.25})},
-          {"k", :color, Enum.map(1..n, &Enum.at(@colors, rem(&1, 4)))}
+          {"k", :term, Enum.map(1..n, &Enum.at(@terms, rem(&1, 4)))}
         ])
 
       for name <- Table.names(table) do
@@ -391,10 +390,10 @@ defmodule Macaw.Data.TablePackedColumnsTest do
                {:point, {:int64, i.(1) <> i.(0), <<0b01>>},
                 {:float64, f.(2.5) <> f.(0.0), <<0b01>>}, <<0b01>>}
 
-      assert piece.(:color, [{:color, :red}, nil, {:color, :red}]) ==
+      assert piece.(:term, [{:color, :red}, nil, {:color, :red}]) ==
                {:terms, w.(0) <> w.(0) <> w.(0), <<0b101>>, {{:color, :red}}}
 
-      assert piece.(:term, [:a, nil]) == {:list, [:a, nil]}
+      assert piece.(:term, [:a, nil]) == {:terms, w.(0) <> w.(0), <<0b01>>, {:a}}
     end
   end
 end

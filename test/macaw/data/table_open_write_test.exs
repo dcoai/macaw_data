@@ -17,7 +17,7 @@ defmodule Macaw.Data.TableOpenWriteTest do
 
   @header [
     {"c", :category},
-    {"k", :color},
+    {"k", :term},
     {"p", :point},
     {"s", :text},
     {"t", :number},
@@ -30,7 +30,7 @@ defmodule Macaw.Data.TableOpenWriteTest do
   defp schema(window_type) do
     Schema.new!(%{
       "c" => %{type: :category},
-      "k" => %{type: :color},
+      "k" => %{type: :term},
       "p" => %{type: :point},
       "s" => %{type: :text},
       "t" => %{type: window_type, window: true},
@@ -71,8 +71,8 @@ defmodule Macaw.Data.TableOpenWriteTest do
   defp value("u", :mixed), do: member_of([@t0, DateTime.add(@t0, 1, :microsecond), nil])
   defp value("u", :wide), do: member_of([@t0, @n0, nil])
   defp value("u", :none), do: constant(nil)
-  # Points and colors (macaw_data#234, #235): coordinates of one form or mixed, one past
-  # int64 now and then; a few distinct colors, some told apart only as map keys are.
+  # Points and terms (macaw_data#234, #235, #447): coordinates of one form or mixed, one
+  # past int64 now and then; a few distinct terms, some told apart only as map keys are.
   defp value("p", :ints), do: one_of([tuple({integer(-9..9), integer(-9..9)}), constant(nil)])
   defp value("p", :floats), do: tuple({float(min: -9.0, max: 9.0), member_of([0.0, -0.0, 1.5])})
 

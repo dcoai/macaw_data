@@ -311,32 +311,30 @@ defmodule Macaw.Data.DerivedTest do
     end
 
     @tag verifies: "derived-conform-answers"
-    test "a :color field's values are color terms, checked as the schema checks them" do
+    test "a :term field's values are any term, carried as given and never judged" do
       source =
         Derived.new!(
           id: :strip,
           from: [blocks: nil],
-          schema: %{block: %{type: :category}, fill: %{type: :color}},
+          schema: %{block: %{type: :category}, fill: %{type: :term}},
           elixir: "fn x -> x end"
         )
 
-      red = Macaw.Layers.Color.parse!("#c62828")
-
+      # A color is no type of data's (#447): the rendering side reads these as colors.
       rows = [
         %{block: "a", fill: {:color, "good"}},
-        %{block: "b", fill: {:alpha, {:color, :bad}, 0.35}},
-        %{block: "c", fill: red},
+        %{block: "b", fill: "#c62828"},
+        %{block: "c", fill: %{"r" => 198}},
         %{block: "d", fill: nil}
       ]
 
-      assert {:ok, [%{"fill" => {:color, "good"}}, _, %{"fill" => ^red}, _]} =
-               Derived.conform(source, rows)
-
-      for fill <- ["#c62828", "red", :good, {:color, "Bad"}, {:alpha, "#c62828", 0.5}] do
-        assert {:error, {0, "fill", {:type, :color}}} =
-                 Derived.conform(source, [%{block: "a", fill: fill}]),
-               inspect(fill)
-      end
+      assert {:ok,
+              [
+                %{"fill" => {:color, "good"}},
+                %{"fill" => "#c62828"},
+                %{"fill" => %{"r" => 198}},
+                _
+              ]} = Derived.conform(source, rows)
     end
 
     @tag verifies: "derived-conform-answers"
@@ -348,7 +346,7 @@ defmodule Macaw.Data.DerivedTest do
           schema: %{
             state: %{
               type: :category,
-              values: [%{value: :ok, name: "OK", color: {:color, "good"}}, :warning]
+              values: [%{value: :ok, name: "OK"}, :warning]
             }
           },
           elixir: "fn x -> x end"
@@ -571,10 +569,7 @@ defmodule Macaw.Data.DerivedTest do
           n: %{type: :number},
           s: %{
             type: :category,
-            values: [
-              %{value: :ok, color: {:alpha, {:color, :good}, 0.5}},
-              %{value: :bad, color: Macaw.Layers.Color.parse!("#2e7d32")}
-            ]
+            values: [%{value: :ok, name: "OK"}, %{value: :bad, name: "Bad"}]
           }
         })
 
@@ -767,7 +762,7 @@ defmodule Macaw.Data.DerivedTest do
           id <- form_name(),
           inputs <- map(list_of(form_input(), min_length: 1, max_length: 3), &distinct/1),
           fields <-
-            Gen.map_of(form_name(), member_of([:number, :category, :color]),
+            Gen.map_of(form_name(), member_of([:number, :category, :term]),
               min_length: 1,
               max_length: 4
             ),
@@ -784,7 +779,7 @@ defmodule Macaw.Data.DerivedTest do
       schema =
         Map.new(fields, fn
           {name, :category} ->
-            {name, %{type: :category, values: [%{value: name, color: {:color, "good"}}]}}
+            {name, %{type: :category, values: [%{value: name, name: "A #{name}"}]}}
 
           {name, type} ->
             {name, %{type: type}}
@@ -828,10 +823,7 @@ defmodule Macaw.Data.DerivedTest do
           n: %{type: :number},
           s: %{
             type: :category,
-            values: [
-              %{value: :ok, color: {:alpha, {:color, "good"}, 0.5}},
-              %{value: :bad, color: Macaw.Layers.Color.parse!("#2e7d32")}
-            ]
+            values: [%{value: :ok, name: "OK"}, %{value: :bad, name: "Bad"}]
           }
         },
         elixir: "fn x -> x end"

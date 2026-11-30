@@ -3,15 +3,15 @@ defmodule Macaw.Data.Schema do
   A source's schema: what each of its fields means (spec/01 §1.2).
 
   A schema maps a field, named as the source's rows name it (an atom or a string), to a
-  **description**: its `type` (`:time`, `:number`, `:category`, `:text`, `:color` or
-  `:point`, a geographic position), and as much of `unit`, `quantity`, `label`, `order`,
-  `status`, `polarity`, `target`, `continuity`, `window`, `metric_kind`, `bounds` and
-  `identity` as the source knows, and for a `:category` field the `values` it takes,
-  every one. It says what the numbers *are*, whoever draws them, and never how they are
-  drawn: a description has no color key, since color is the theme's to choose from the
-  meaning. A declared value may be an entry, `%{value: v, name: "Display", color: c}`,
-  whose color is a data color: a color term, a literal `%Macaw.Layers.Color{}` or a
-  theme-relative typed color, and never a string (`color?/1`, spec/01 §1.7).
+  **description**: its `type` (`:time`, `:number`, `:category`, `:text`, `:point`, a
+  geographic position, or `:term`, a value data carries and does not judge), and as much
+  of `unit`, `quantity`, `label`, `order`, `status`, `polarity`, `target`, `continuity`,
+  `window`, `metric_kind`, `bounds` and `identity` as the source knows, and for a
+  `:category` field the `values` it takes, every one. It says what the numbers *are*,
+  whoever draws them, and never how they are drawn: a schema holds no color anywhere,
+  since color is the rendering side's to choose from the meaning (a value's `status`
+  role, spec/01 §1.7; dco-tek/macaw/macaw#478). A declared value may be an entry,
+  `%{value: v, name: "Display"}`, its display name what a person reads of it.
 
   A `unit` is a UCUM code `Macaw.Data.Unit` reads and a `quantity` one of
   `Macaw.Data.Quantity.all/0`, and when both are given the unit measures the quantity
@@ -31,8 +31,8 @@ defmodule Macaw.Data.Schema do
   (spec/01 §1.9). `to_json/1` and `from_json/2` are its public JSON form, an adapter at the
   edge that the version never goes through (spec/01 §1.11).
 
-  Ported from visualize's `Visualize.Data.Schema`, with the `:point` type, data colors as
-  color terms, the window field, the kernel's digest and a public JSON form.
+  Ported from visualize's `Visualize.Data.Schema`, with the `:point` and `:term` types, the
+  window field, the kernel's digest and a public JSON form, and without its data colors.
 
   ## Examples
 
@@ -56,7 +56,6 @@ defmodule Macaw.Data.Schema do
 
   alias Macaw.Data.{Quantity, Table, Unit}
   alias Macaw.Data.Schema.Form
-  alias Macaw.Layers.Color
 
   @enforce_keys [:fields, :version]
   # `identity` is derived by `new/1`: the identity fields in order, read once per schema
@@ -69,7 +68,7 @@ defmodule Macaw.Data.Schema do
 
   @typedoc "What one field means (spec/01 §1.2)."
   @type description :: %{
-          required(:type) => :time | :number | :category | :text | :color | :point,
+          required(:type) => :time | :number | :category | :text | :point | :term,
           optional(:unit) => String.t(),
           optional(:quantity) => atom(),
           optional(:label) => String.t(),
@@ -90,12 +89,11 @@ defmodule Macaw.Data.Schema do
 
   @typedoc """
   A declared value with what a person reads of it (spec/01 §1.2, visualize D-224): its display
-  `name`, and a `color` hint, a data color: a literal or a typed color (spec/01 §1.7).
+  `name`. Its color is no schema's: the rendering side declares it (spec/01 §1.7).
   """
   @type value_entry :: %{
           required(:value) => value(),
-          optional(:name) => String.t(),
-          optional(:color) => Color.value()
+          optional(:name) => String.t()
         }
 
   @type t :: %__MODULE__{
@@ -123,7 +121,7 @@ defmodule Macaw.Data.Schema do
     :identity,
     :values
   ]
-  @types [:time, :number, :category, :text, :color, :point]
+  @types [:time, :number, :category, :text, :point, :term]
   @polarities [:higher_is_better, :lower_is_better, :neutral]
   @metric_kinds [:gauge, :counter, :rate]
   # spelling: allow — a feed schema refuses a color key in either spelling.
@@ -131,14 +129,14 @@ defmodule Macaw.Data.Schema do
 
   # The keys a field's type takes; every other key but `type`, `label` and `continuity` is
   # `{:invalid_for, type}` on it. `window` is a clock's: a `:time` or a `:number` field's.
-  # A `:color` field takes none of them (visualize D-233).
+  # A `:term` field takes none of them, as visualize's `:color` field took none (D-233).
   @numeric [:unit, :quantity, :polarity, :target, :metric_kind, :bounds]
   @categorical [:order, :status, :values]
   @clocks [:time, :number, :point]
   # `identity` names a thing, which a `:time` field never does: it says when (visualize D-167).
   @identities [:category, :text, :number]
-  # A value entry's keys (visualize D-224): the one place a schema holds a color, a host's hint.
-  @entry_keys [:value, :name, :color]
+  # A value entry's keys (visualize D-224), without its color: a schema holds none (#446).
+  @entry_keys [:value, :name]
 
   @not_names [nil, true, false]
 
@@ -163,12 +161,12 @@ defmodule Macaw.Data.Schema do
   def vocabularies, do: %{type: @types, polarity: @polarities, metric_kind: @metric_kinds}
 
   @doc """
-  A value entry's three keys, `:value` first (spec/01 §1.3): what a codec reads an entry's
+  A value entry's two keys, `:value` first (spec/01 §1.3): what a codec reads an entry's
   keys as, never making an atom of another. Public, so a host that encodes schemas itself
   (metresis) reads it rather than a hidden function.
 
       iex> Macaw.Data.Schema.entry_keys()
-      [:value, :name, :color]
+      [:value, :name]
   """
   @spec entry_keys() :: [atom(), ...]
   def entry_keys, do: @entry_keys
@@ -257,7 +255,7 @@ defmodule Macaw.Data.Schema do
   `:values` is the list as declared, entries and all.
 
       iex> schema = Macaw.Data.Schema.new!(%{state: %{type: :category, values: [
-      ...>   %{value: "ok", name: "OK", color: {:color, "good"}}, "unknown"]}})
+      ...>   %{value: "ok", name: "OK"}, "unknown"]}})
       iex> Macaw.Data.Schema.values(schema, :state)
       ["ok", "unknown"]
       iex> Macaw.Data.Schema.values(schema, :other)
@@ -276,34 +274,15 @@ defmodule Macaw.Data.Schema do
   when none has one, or the field declares no values.
 
       iex> schema = Macaw.Data.Schema.new!(%{state: %{type: :category, values: [
-      ...>   %{value: "ok", name: "OK"}, %{value: "down", color: {:color, "bad"}}, "unknown"]}})
+      ...>   %{value: "ok", name: "OK"}, %{value: "down"}, "unknown"]}})
       iex> Macaw.Data.Schema.value_names(schema, "state")
       %{"ok" => "OK"}
   """
   @spec value_names(t(), name()) :: %{value() => String.t()}
-  def value_names(%__MODULE__{} = schema, field), do: entries(schema, field, :name)
-
-  @doc """
-  A map from each declared value with a `color` to its color, the color term the schema
-  holds, a literal or a typed color (spec/01 §1.3, §1.7); `%{}` when none has one, or the
-  field declares no values. A drawing library may use it as a color map, under the theme's
-  data-color guard; a design's own colors outrank it.
-
-      iex> import Macaw.Layers.Color, only: [sigil_RGB: 2]
-      iex> schema = Macaw.Data.Schema.new!(%{state: %{type: :category, values: [
-      ...>   %{value: "ok", color: ~RGB"#2e7d32"}, %{value: "warn", color: {:color, :warning}}]}})
-      iex> Macaw.Data.Schema.value_colors(schema, :state)
-      %{"ok" => ~RGB"#2e7d32", "warn" => {:color, "warning"}}
-  """
-  @spec value_colors(t(), name()) :: %{value() => Color.value()}
-  def value_colors(%__MODULE__{} = schema, field), do: entries(schema, field, :color)
-
-  defp entries(schema, field, key) do
+  def value_names(%__MODULE__{} = schema, field) do
     case fetch(schema, field, :values) do
       {:ok, values} when is_list(values) ->
-        for %{value: value} = entry <- values, Map.has_key?(entry, key), into: %{} do
-          {value, Map.fetch!(entry, key)}
-        end
+        for %{value: value, name: name} <- values, into: %{}, do: {value, name}
 
       _none ->
         %{}
@@ -695,19 +674,8 @@ defmodule Macaw.Data.Schema do
     end)
   end
 
-  defp spelled_value(%{value: value} = entry),
-    do: %{entry | value: spell(value)} |> Map.replace_lazy(:color, &spelled_color/1)
-
+  defp spelled_value(%{value: value} = entry), do: %{entry | value: spell(value)}
   defp spelled_value(value), do: spell(value)
-
-  # A typed color's names are a theme's, held as their strings as `Macaw.Layers.Color.color/1`
-  # writes them, so `{:color, :good}` and `{:color, "good"}` are one color of one version.
-  defp spelled_color({:color, name}), do: {:color, spell(name)}
-  defp spelled_color({:ramp, name, t}), do: {:ramp, spell(name), t}
-  defp spelled_color({:blend, colors}), do: {:blend, Enum.map(colors, &spelled_color/1)}
-  defp spelled_color({:contrast, c}), do: {:contrast, spelled_color(c)}
-  defp spelled_color({op, c, t}), do: {op, spelled_color(c), t}
-  defp spelled_color(literal_or_word), do: literal_or_word
 
   # A unit is a UCUM code `Macaw.Data.Unit` reads (spec/03 §1, visualize D-157).
   defp unit(value, path) when is_binary(value) and value != "" do
@@ -759,7 +727,7 @@ defmodule Macaw.Data.Schema do
   end
 
   # A closed set of values is a list like an order, each distinct by value (visualize D-194); an entry
-  # may be a map of its value, name and color (visualize D-224).
+  # may be a map of its value and name (visualize D-224, without its color: #446).
   defp declared_values([_ | _] = values, path) when is_proper_list(values) do
     if Enum.all?(values, &(state?(&1) or entry?(&1))) do
       entries =
@@ -790,39 +758,9 @@ defmodule Macaw.Data.Schema do
   defp entry_key(:name, name, path),
     do: if(is_binary(name), do: [], else: [{path, {:type, :string}}])
 
-  defp entry_key(:color, color, path),
-    do: if(color?(color), do: [], else: [{path, {:type, :color}}])
-
+  # An entry's color is refused as a description's color key is (#446): a schema holds none.
+  defp entry_key(key, _value, path) when key in @color_keys, do: [{path, {:color_key, key}}]
   defp entry_key(_key, _value, path), do: [{path, :unknown_entry_key}]
-
-  @doc """
-  Whether a value is a data color (spec/01 §1.7): a color term, checked as a term. It is a
-  literal `%Macaw.Layers.Color{}` (`Macaw.Layers.Color.literal?/1`), the color itself as the
-  datum, or a theme-relative typed color (`{:color, "good"}`, `{:alpha, c, 0.5}`, …) whose
-  literal operands are colors (`Macaw.Layers.Color.value?/1`) and whose names are in a
-  theme's name grammar (`Macaw.Layers.Color.name?/1`). A string is never a color: CSS text is
-  read at the input edge with `Macaw.Layers.Color.parse!/1`, or written `~RGB"#2e7d32"`.
-
-      iex> import Macaw.Layers.Color, only: [sigil_RGB: 2]
-      iex> Macaw.Data.Schema.color?(~RGB"#2e7d32")
-      true
-      iex> Macaw.Data.Schema.color?({:alpha, {:color, :bad}, 0.74})
-      true
-      iex> Macaw.Data.Schema.color?("#2e7d32")
-      false
-      iex> Macaw.Data.Schema.color?(:good)
-      false
-  """
-  @spec color?(term()) :: boolean()
-  def color?(term), do: Color.value?(term) and Enum.all?(color_names(term), &Color.name?/1)
-
-  # The theme names a color value reads, operands included: its colors' and its ramps'.
-  defp color_names({:color, name}), do: [name]
-  defp color_names({:ramp, name, _t}), do: [name]
-  defp color_names({:blend, colors}), do: Enum.flat_map(colors, &color_names/1)
-  defp color_names({:contrast, c}), do: color_names(c)
-  defp color_names({_op, c, _t}), do: color_names(c)
-  defp color_names(_literal_or_slot), do: []
 
   # A declared value, bare: an entry's value, or the value it is.
   defp bare(%{value: value}), do: value
@@ -858,9 +796,7 @@ defmodule Macaw.Data.Schema do
   @doc """
   The schema's map form (spec/01 §1.11): the JSON-ready list of `[name, description]`
   pairs, sorted by name, every name, state and role written by its spelling, every word
-  of the vocabulary (`type`, `quantity`, `polarity`, `metric_kind`) as its string, and a
-  value entry's color in the colors' JSON form (`Macaw.Layers.Color.Form`: a literal as
-  `{"$rgb": "#2e7d32"}`, a typed color by its tags, `{"$color": "good"}`).
+  of the vocabulary (`type`, `quantity`, `polarity`, `metric_kind`) as its string.
   """
   @spec to_map(t()) :: [[term()]]
   defdelegate to_map(schema), to: Form
@@ -875,11 +811,9 @@ defmodule Macaw.Data.Schema do
 
   @doc """
   The schema a map form holds (spec/01 §1.11): `new/1` of what it reads. Each word is read
-  through its own closed vocabulary, every name, state and role is a string, and an entry's
-  color is read by the colors' own reader (`Macaw.Layers.Color.Form`), so no atom is made.
-  A key no description or value entry has stays its string, for `new/1` to refuse by name,
-  and a color the reader does not read stays as written, for `new/1` to refuse as no color.
-  A struct as a description or a value entry stays too, for `new/1` to refuse at its path.
+  through its own closed vocabulary, and every name, state and role is a string, so no atom
+  is made. A key no description or value entry has stays its string, for `new/1` to refuse
+  by name. A struct as a description or a value entry stays too, for `new/1` to refuse at its path.
   """
   @spec from_map(term()) :: {:ok, t()} | {:error, [error(), ...]}
   def from_map(pairs), do: Form.from_map(pairs)
@@ -948,7 +882,7 @@ defmodule Macaw.Data.Schema do
 
   defp words({:color_key, key}) do
     "#{inspect(key)} names a color, which a schema never does: describe the meaning " <>
-      "(status, order, polarity, quantity) and the theme chooses the color"
+      "(status, order, polarity, quantity) and the rendering side chooses the color"
   end
 
   defp words({:type, :schema}), do: "must be a map from field names to descriptions"
@@ -984,16 +918,10 @@ defmodule Macaw.Data.Schema do
   defp words({:type, :values}),
     do:
       "must be a non-empty list of the field's values: strings, atoms or numbers, or " <>
-        "entries %{value: v, name: \"Display\", color: c}"
+        "entries %{value: v, name: \"Display\"}"
 
   defp words({:type, :state}),
     do: "must be a value: a string, an atom other than nil, true and false, or a number"
-
-  defp words({:type, :color}),
-    do:
-      "must be a data color, a color term: a literal %Macaw.Layers.Color{} or a typed " <>
-        "color such as {:color, \"good\"} (spec/01 §1.7); a string is never a color: read " <>
-        "text with Macaw.Layers.Color.parse!/1, or write ~RGB\"#2e7d32\""
 
   defp words(:unknown_entry_key),
     do: "is not a value entry's key; the keys are #{Enum.map_join(@entry_keys, ", ", &inspect/1)}"

@@ -39,11 +39,10 @@ defmodule Macaw.Data.Operations.StepGatherTest do
     text: [:text, :binary, :any],
     category: [:category, :other_category, :booleans, :bool],
     point: [:point, :float_point],
-    color: [:color],
-    term: [:term]
+    term: [:term, :terms]
   }
 
-  @colors [{:color, :red}, {:color, :blue}, {:ramp, :viridis, 0.5}, {:series, 3}]
+  @terms [{:color, :red}, {:color, :blue}, {:ramp, :viridis, 0.5}, {:series, 3}]
 
   defp one(kind) do
     case kind do
@@ -107,8 +106,8 @@ defmodule Macaw.Data.Operations.StepGatherTest do
       :float_point ->
         tuple({integer(-50..50), Gen.float(min: -1.0, max: 1.0)})
 
-      :color ->
-        member_of(@colors)
+      :terms ->
+        member_of(@terms)
 
       :term ->
         one_of([integer(), atom(:alphanumeric), tuple({integer(), constant(:x)})])

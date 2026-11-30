@@ -11,9 +11,11 @@ defmodule Macaw.Data.Table do
   | `:time` | `DateTime`s, `NaiveDateTime`s or `Date`s, one kind a column | all UTC, `timestamp[us, UTC]`; other zones, UTC microseconds and a dictionary of whole zones (`macaw.zoned`); naive, `timestamp[us]`; dates, `date32`; the precision kept; kinds mixed, a list |
   | `:text` | any value | strings, utf8: int32 offsets and one data buffer (Arrow binary when one is not valid UTF-8); anything else, a list |
   | `:category` | any value, an atom held as its string | strings and atoms, one dictionary of strings, any booleans beside it in side bitmaps; booleans alone, a bitmap; mixed types, a list |
-  | `:color` | color terms (`Macaw.Data.Schema.color?/1`) | an int32 code a value into the distinct terms |
   | `:point` | `{x, y}` pairs of numbers | two number columns, the x and the y, each in its number form; a coordinate beyond int64, a list |
-  | `:term` | any value | a list |
+  | `:term` | any value | an int32 code a value into the column's distinct terms, each held once and read back as the very term given (no Arrow form) |
+
+  A color is no type of data's (dco-tek/macaw/macaw#478): a column of colors is a `:term`
+  column, and the rendering side reads its values as colors.
 
   **Packing never changes a value:** every column reads back values `==` to those given,
   but that a category's atom reads back as its string, in every form. **A missing value is `nil`,** in
@@ -59,7 +61,7 @@ defmodule Macaw.Data.Table do
   @enforce_keys [:names, :types, :chunks, :size]
   defstruct [:names, :types, :chunks, :size, origin: nil, next: 0, sorted: nil]
 
-  @types [:number, :time, :category, :text, :color, :point, :term]
+  @types [:number, :time, :category, :text, :point, :term]
 
   # A canonical chunk's rows (spec/01 §1.1.1): fixed, never a setting.
   @rows 8192
@@ -68,7 +70,7 @@ defmodule Macaw.Data.Table do
   @type name :: atom() | String.t()
 
   @typedoc "A column's declared type."
-  @type type :: :number | :time | :category | :text | :color | :point | :term
+  @type type :: :number | :time | :category | :text | :point | :term
 
   @typedoc "A row: a map keyed by column name, or a tuple in column order."
   @type row :: map() | tuple()
@@ -151,9 +153,8 @@ defmodule Macaw.Data.Table do
   column's `n`, `{[name], :duplicate}` for a name given twice, `{[], {:type, :columns}}`
   for an improper list of columns and `{[:opts], {:type, :keyword}}` for improper options.
   A number column holds
-  numbers; a time column `DateTime`s, `NaiveDateTime`s or `Date`s; a color column color
-  terms (`Macaw.Data.Schema.color?/1`); a point column `{longitude, latitude}` pairs of
-  numbers; the others any value. `nil` is missing in every type.
+  numbers; a time column `DateTime`s, `NaiveDateTime`s or `Date`s; a point column
+  `{longitude, latitude}` pairs of numbers; the others any value. `nil` is missing in every type.
 
   Its chunks are canonical (spec/01 §1.1.1), their ids their content digests. With
   `origin:` it is a source's table (spec/01 §1.1.3), its chunks laid on the origin's slots
@@ -316,7 +317,7 @@ defmodule Macaw.Data.Table do
   A bitmap can only be cut at a byte, so every buffer of a piece is cut at the slot that
   starts the byte the run's first bit lies in, and the piece's offset, 0 to 7, says where
   the run starts in all of them alike; no bit is shifted. A text column's data, a
-  dictionary, a union's children, a zoned column's zones and a color column's terms are
+  dictionary, a union's children, a zoned column's zones and a term column's terms are
   kept whole, since offsets and codes point into them. A list form's piece is its list
   from the same slot.
 
@@ -833,11 +834,10 @@ defmodule Macaw.Data.Table do
 
   @doc """
   Every named column's type, read whole: all non-`nil` values temporal is `:time`, all
-  numbers `:number`, all strings `:text`, all color terms `:color` (a literal or a typed
-  color, `Macaw.Data.Schema.color?/1`), all `{x, y}` pairs of numbers `:point` (the tuple,
+  numbers `:number`, all strings `:text`, all `{x, y}` pairs of numbers `:point` (the tuple,
   any range, as a `:point` column packs; a list `[x, y]` is not one, macaw_data#298), all
-  atoms or booleans `:category`. A string is never a color, so a column of CSS text is
-  `:text`. A mixed or empty column is left out.
+  atoms or booleans `:category`. A mixed or empty column is left out, a column of colors
+  among them: a color is no type of data's.
   A suggestion for a tool, never something a reader relies on; a table's own declared
   types are `column_type/2`'s, and a table answers those. `{:ok, types}`, or `source/1`'s
   `{:error, faults}` for a source of no shape `rows/1` reads (macaw_data#161).
@@ -845,7 +845,7 @@ defmodule Macaw.Data.Table do
       iex> rows = [%{t: ~U[2024-01-01 00:00:00Z], v: 1, k: :a, s: "x", c: {:color, "good"}, m: 1},
       ...>         %{t: ~U[2024-01-02 00:00:00Z], v: 2.5, k: :b, s: "y", c: nil, m: "two"}]
       iex> Macaw.Data.Table.column_types(rows)
-      {:ok, %{t: :time, v: :number, k: :category, s: :text, c: :color}}
+      {:ok, %{t: :time, v: :number, k: :category, s: :text}}
       iex> Macaw.Data.Table.column_types([%{pos: {12.5, 41.9}}, %{pos: nil}, %{pos: {-0.1, 51.5}}])
       {:ok, %{pos: :point}}
       iex> Macaw.Data.Table.column_types([%{pos: {12.5, 41.9}}, %{pos: [1, 2]}])

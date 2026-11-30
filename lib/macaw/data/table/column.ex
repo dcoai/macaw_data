@@ -43,18 +43,19 @@ defmodule Macaw.Data.Table.Column do
   #                                             columns, x (first) and y, each in the
   #                                             form above its coordinates take
   #                                             (`Column.Point`)
-  #   {:terms, codes, validity, terms}         no Arrow form: an int32 code per value
-  #                                             into terms, a tuple of the distinct
+  #   {:terms, codes, validity, terms}         `:term`, no Arrow form: an int32 code per
+  #                                             value into terms, a tuple of the distinct
   #                                             values in first-appearance order, each
   #                                             the term given (`Column.Terms`)
-  #   {:list, values}                           the values as given (`:term`); a
+  #   {:list, values}                           the values as given, where no packed form
+  #                                             of the column's type holds them; a
   #                                             category's atom as its string
   #
   # A time's precision, the microsecond's second element, is an integer 0..6 when every
   # value shares it (Arrow field metadata), else a binary of one byte per value (a uint8
   # struct field: `macaw.zoned`'s, or `macaw.precise`'s beside a UTC or naive instant).
 
-  alias Macaw.Data.{Native, Schema}
+  alias Macaw.Data.Native
   alias Macaw.Data.Table.{Bitmap, Digest}
   alias Macaw.Data.Table.Column.{Point, Terms}
 
@@ -103,13 +104,6 @@ defmodule Macaw.Data.Table.Column do
     end
   end
 
-  def pack(:color, values, name) do
-    case faults(values, name, &Schema.color?/1, :color) do
-      [] -> {:ok, Terms.pack(values)}
-      faults -> {:error, faults}
-    end
-  end
-
   def pack(:text, values, _name) do
     case text(values, <<0::32>>, [], 0, true) do
       {offsets, data, last, true} when last <= @s32_max ->
@@ -126,7 +120,9 @@ defmodule Macaw.Data.Table.Column do
   def pack(:category, values, _name),
     do: {:ok, category(category_form(values, false, false), values)}
 
-  def pack(_type, values, _name), do: {:ok, {:list, values}}
+  # A `:term` column holds each distinct value once (macaw_data#235, #447): a column of any
+  # nested term repeats few of them, and the tuple of terms is no larger than the list.
+  def pack(:term, values, _name), do: {:ok, Terms.pack(values)}
 
   @doc false
   # A piece of a column packed, its faults' indexes counted from `at`: `pack/3`'s, and a
@@ -1016,7 +1012,7 @@ defmodule Macaw.Data.Table.Column do
   #
   # Only the forms' buffers are walked: the binaries of the tuple a form is and the
   # tuples inside it (a dictionary's strings, booleans, a union's children, a point's
-  # coordinates, a zoned column's zones). The values a list column or a color's terms
+  # coordinates, a zoned column's zones). The values a list column or a `:term` column's terms
   # hold are the terms given, which a cut never slices, so they are kept as they are,
   # and not walked.
   @spec owned(t()) :: t()

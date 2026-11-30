@@ -392,8 +392,7 @@ defmodule Macaw.Data.Source.Static do
 
   Values are written as JSON holds them, and what it can't by a tag: a `DateTime` in
   `Etc/UTC` `{"$time": iso}` (the kernel's), a `NaiveDateTime` `{"$naive": iso}`, a `Date`
-  `{"$date": iso}`, a `Duration` `{"$duration": iso}`, a point `{"$point": [x, y]}`, a data
-  color in the colors' form (`Macaw.Layers.Color.Form`). An atom is written as its string,
+  `{"$date": iso}`, a `Duration` `{"$duration": iso}`, a point `{"$point": [x, y]}`. An atom is written as its string,
   so a name or a category reads back as its string, as a packed table reads it; a key that
   starts with `$` is written with a second. A value with none of these forms (a time in
   another zone, a tuple, a function, a string that is not UTF-8) is `{path, {:type, :term}}`.

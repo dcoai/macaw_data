@@ -4,8 +4,8 @@ defmodule Macaw.Data.Schema.Form do
   # never goes through (§1.10). `Macaw.Data.Schema` holds the public functions, `to_map/1`,
   # `to_json/1`, `from_map/1` and `from_json/2`, each delegating here, and judges what is
   # read with `Schema.new/1`. The words it reads are the schema's own vocabularies, each read
-  # through its closed table, and an entry's color is read by the colors' own reader, so no
-  # atom is made from a document.
+  # through its closed table, so no atom is made from a document. A schema holds no color
+  # (#446): an entry's `"color"` stays its string, for `new/1` to refuse by name.
   #
   # The map form is the bare list of pairs, for a document that embeds a schema (a derived
   # source's `"schema"`), whose own stamp versions it. The JSON document is an object at its
@@ -17,7 +17,7 @@ defmodule Macaw.Data.Schema.Form do
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
   alias Macaw.Data.{Quantity, Schema}
-  alias Macaw.Layers.{Color, Version, Vocabulary}
+  alias Macaw.Layers.{Version, Vocabulary}
   alias Macaw.Layers.Form, as: Adapter
 
   @stamp Version.stamp()
@@ -102,18 +102,9 @@ defmodule Macaw.Data.Schema.Form do
   end
 
   defp write_value(%{} = entry),
-    do: Map.new(entry, fn {key, value} -> {Atom.to_string(key), write_entry(key, value)} end)
+    do: Map.new(entry, fn {key, value} -> {Atom.to_string(key), value} end)
 
   defp write_value(value), do: value
-
-  # An entry's color in the colors' JSON form (`Macaw.Layers.Color.Form`): a literal as its
-  # `$rgb`, a typed color by its tags. `new/1` admits only colors the form writes.
-  defp write_entry(:color, color) do
-    {:ok, form} = Color.Form.encode_value(color)
-    form
-  end
-
-  defp write_entry(_key, value), do: value
 
   @attribute_table Vocabulary.table(Schema.attributes())
   @entry_table Vocabulary.table(Schema.entry_keys())
@@ -156,7 +147,6 @@ defmodule Macaw.Data.Schema.Form do
   defp read_value(entry) when is_map(entry) and not is_struct(entry) do
     Map.new(entry, fn {key, value} ->
       case Vocabulary.fetch(@entry_table, key) do
-        {:ok, :color} -> {:color, read_color(value)}
         {:ok, key} -> {key, value}
         :error -> {key, value}
       end
@@ -164,25 +154,4 @@ defmodule Macaw.Data.Schema.Form do
   end
 
   defp read_value(value), do: value
-
-  @color_tags Color.Form.tags()
-
-  # A color's map form, read inside out by the colors' own reader (`Macaw.Layers.Color.Form`),
-  # which makes no atom: each operand's form before the tag that holds it. A form it does
-  # not read, and a bare string, stay as they are, for `new/1` to refuse as no color.
-  defp read_color(%{} = form) when map_size(form) == 1 do
-    [{tag, payload}] = Map.to_list(form)
-
-    with true <- tag in @color_tags,
-         {:ok, color} <- Color.Form.decode_value(tag, read_payload(payload)) do
-      color
-    else
-      _unread -> form
-    end
-  end
-
-  defp read_color(other), do: other
-
-  defp read_payload(list) when is_proper_list(list), do: Enum.map(list, &read_color/1)
-  defp read_payload(payload), do: read_color(payload)
 end

@@ -277,14 +277,13 @@ defmodule Macaw.Data.SourceStaticCaptureTest do
   end
 
   @tag verifies: "static-forms"
-  test "every kind of value has a form: times of each kind, points, colors, durations, parameters" do
+  test "every kind of value has a form: times of each kind, points, durations, parameters" do
     rows = [
       %{
         utc: ~U[2026-11-16 00:00:00.123456Z],
         naive: ~N[2026-11-16 01:02:03],
         day: ~D[2026-11-16],
         at: {12.5, 41.9},
-        tone: {:color, "good"},
         word: "$dollar",
         any: %{"$key" => [1, "two"], k: :atom}
       }
@@ -296,7 +295,6 @@ defmodule Macaw.Data.SourceStaticCaptureTest do
         {"day", :time, [~D[2026-11-16]]},
         {"utc", :time, [~U[2026-11-16 00:00:00.123456Z]]},
         {"at", :point, [{12.5, 41.9}]},
-        {"tone", :color, [{:color, "good"}]},
         {"any", :text, [%{"$key" => [1, "two"]}]}
       ])
 
@@ -305,7 +303,6 @@ defmodule Macaw.Data.SourceStaticCaptureTest do
       day: %{type: :time},
       utc: %{type: :time},
       at: %{type: :point},
-      tone: %{type: :color},
       any: %{type: :text}
     }
 

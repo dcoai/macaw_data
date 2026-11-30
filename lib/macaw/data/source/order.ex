@@ -79,7 +79,7 @@ defmodule Macaw.Data.Source.Order do
   @doc """
   The faults of an order against a schema: `{[:order, i], {:unknown_field, name}}` for a
   field the schema does not describe, and `{[:order, i], {:invalid_for, type}}` for one
-  whose type has no order (`:point`, `:color`). An order of the wrong shape is
+  whose type has no order (`:point`, `:term`). An order of the wrong shape is
   `shape/1`'s, and its keys are not looked up.
 
       iex> alias Macaw.Data.Schema
@@ -291,7 +291,7 @@ defmodule Macaw.Data.Source.Order do
   orders, and `nil` for no reading: a `:time`'s instant (`instant/1`),
   a `:number`'s value, a `:text`'s string, and a `:category`'s place in `states` (its
   declared `order`, spec/01 §1.2) and then its spelling, a state `states` does not list
-  following them. **A type with no order of its own** (`:color`, `:point`, `:term`) keys a
+  following them. **A type with no order of its own** (`:point`, `:term`) keys a
   value by itself, so it sorts by term order; only `nil` is no reading.
 
       iex> alias Macaw.Data.Source.Order

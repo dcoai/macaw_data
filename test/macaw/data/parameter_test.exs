@@ -2,8 +2,6 @@ defmodule Macaw.Data.ParameterTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  import Macaw.Layers.Color, only: [sigil_RGB: 2]
-
   alias Macaw.Data.{Parameter, Source}
   alias Macaw.Data.Source.Request
   alias Macaw.Data.Test.Sources.Asked
@@ -14,8 +12,11 @@ defmodule Macaw.Data.ParameterTest do
   test "a parameter declaration is checked: its type, default, values and keys, every fault at once" do
     assert Parameter.keys() == [:type, :default, :values, :legal_for, :bindable, :doc]
 
-    for type <- [:time, :number, :category, :text, :color, :point, :term, {:document, :page}],
+    for type <- [:time, :number, :category, :text, :point, :term, {:document, :page}],
         do: assert(Parameter.check(%{type: type}) == :ok, inspect(type))
+
+    # A color is no type of data's (dco-tek/macaw/macaw#478): the rendering side's.
+    assert {:error, [{[:type], {:enum, _types}}]} = Parameter.check(%{type: :color})
 
     assert Parameter.check(%{
              type: :category,
@@ -49,8 +50,7 @@ defmodule Macaw.Data.ParameterTest do
     assert Parameter.check(%{default: 1}) == {:error, [{[:type], :required}]}
 
     assert Parameter.check(%{type: :float}) ==
-             {:error,
-              [{[:type], {:enum, [:time, :number, :category, :text, :color, :point, :term]}}]}
+             {:error, [{[:type], {:enum, [:time, :number, :category, :text, :point, :term]}}]}
 
     assert Parameter.check(type: :number) == {:error, [{[], {:type, :parameter}}]}
 
@@ -67,8 +67,6 @@ defmodule Macaw.Data.ParameterTest do
       category: "ok",
       category: 3,
       text: "x",
-      color: ~RGB"#fff",
-      color: {:alpha, {:color, :good}, 0.5},
       point: {-73.98, 40.75},
       term: nil,
       term: {:anything}
@@ -80,9 +78,6 @@ defmodule Macaw.Data.ParameterTest do
       category: true,
       category: nil,
       text: :x,
-      color: "good",
-      color: "#fff",
-      color: :good,
       point: {200, 0},
       point: {0, 91},
       point: [0, 0]
@@ -94,7 +89,7 @@ defmodule Macaw.Data.ParameterTest do
     refute Parameter.conforms?({:document, :page}, [])
   end
 
-  @every_type [:time, :number, :category, :text, :color, :point, :term, {:document, :page}]
+  @every_type [:time, :number, :category, :text, :point, :term, {:document, :page}]
 
   describe "a nil default" do
     @tag verifies: "params-nil-default"

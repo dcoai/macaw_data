@@ -17,7 +17,7 @@ defmodule Macaw.Data.OrderTest do
             "sev" => %{type: :category, order: ["ok", "warn", "bad"]},
             "team" => %{type: :category},
             "at" => %{type: :point},
-            "c" => %{type: :color}
+            "c" => %{type: :term}
           })
 
   # A source that records its calls, so a refusal is shown to call nothing.
@@ -67,7 +67,7 @@ defmodule Macaw.Data.OrderTest do
               [
                 {[:order, 0], {:unknown_field, "p5O"}},
                 {[:order, 1], {:invalid_for, :point}},
-                {[:order, 2], {:invalid_for, :color}}
+                {[:order, 2], {:invalid_for, :term}}
               ]}
 
     assert Window.check(%{order: [{:sev, :desc}, {:t, :asc}]}, @schema) == :ok
