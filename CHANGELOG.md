@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The readers' building blocks are public** (#453, #449, spec/01 §1.2, §1.11 and §10.4). These are what a reader of a document builds a schema or a static source from. Making them public lets the readers move to macaw (dco-tek/macaw/macaw#478 decision 2) without a call changing:
+  - `Macaw.Data.Schema.spell/1` and `Macaw.Data.Schema.vocabularies/0`;
+  - `Macaw.Data.Source.Static.assemble/3`, a source from its parts with a `captured:` option. It answers faults for parts that are none, never raising;
+  - `Macaw.Data.Source.Static.judge/2`, a delivery's rows held to a schema, as the table they pack into.
+
+  A test holds the three readers to documented public API, so they import no hidden module of macaw_data's. Nothing that was public changed.
+
 ## v0.20.0 (2026-11-30)
 
 **Data holds no color, and units are read by the `ucum` library** (dco-tek/macaw/macaw#478, #441). A schema says what a value means and never how it is drawn, so value entries lose their `color`, `:color` is no longer a data type (a column of colors is a `:term` column), and macaw_data no longer names `Macaw.Layers.Color` (#446, #447). `Macaw.Data.Unit` is now macaw's layer over `{:ucum, "~> 0.7.0"}` from Hex, which reads all of UCUM, with macaw's aliases, data and level dimensions, currency and display symbols kept on top (#442, #443, #444, #451). A combined source resolves each column's conversion once and applies it range-safely, about 17 times cheaper per value (#452), and a series reduction digests its step's identity once per read, never once per series (#440, for dco-tek/macaw/macaw_live#110, #111). Answers change, listed below, so this is a minor.

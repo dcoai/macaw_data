@@ -14,11 +14,13 @@ defmodule Macaw.Data.Schema.Form do
 
   @behaviour Macaw.Layers.Version
 
-  import Macaw.Data.Lists, only: [is_proper_list: 1]
-
   alias Macaw.Data.{Quantity, Schema}
   alias Macaw.Layers.{Version, Vocabulary}
   alias Macaw.Layers.Form, as: Adapter
+
+  # A list a document gave, judged proper: an improper one fails the guard, never raises.
+  # The reader's own, as it reads macaw_data through public API only (macaw_data#453).
+  defguardp is_proper_list(term) when is_list(term) and length(term) >= 0
 
   @stamp Version.stamp()
 

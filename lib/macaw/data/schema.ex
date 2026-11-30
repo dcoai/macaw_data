@@ -150,9 +150,16 @@ defmodule Macaw.Data.Schema do
   @spec words() :: [atom(), ...]
   def words, do: @types ++ @polarities ++ @metric_kinds
 
-  @doc false
-  # Each word of a description's vocabulary by its key, which the JSON form reads through
-  # its own closed table (`Macaw.Data.Schema.Form`, spec/01 §1.11).
+  @doc """
+  Each closed vocabulary of a description by its key (spec/01 §1.2): the words `type`,
+  `polarity` and `metric_kind` take, every one an atom.
+
+  A reader of a document reads each word through its own vocabulary's table, by its
+  spelling, so no atom is made from a document (spec/01 §1.11).
+
+      iex> Macaw.Data.Schema.vocabularies().polarity
+      [:higher_is_better, :lower_is_better, :neutral]
+  """
   @spec vocabularies() :: %{
           type: [atom(), ...],
           polarity: [atom(), ...],
@@ -778,9 +785,21 @@ defmodule Macaw.Data.Schema do
   defp role?(v) when is_binary(v), do: v != ""
   defp role?(v), do: is_atom(v) and v not in @not_names
 
-  @doc false
-  # A name, a state, a role or a word by its spelling; anything else as it is. `new/1`
-  # normalizes names with it, and the JSON form (`Macaw.Data.Schema.Form`) writes words.
+  @doc """
+  A name, a state, a role or a word by its spelling (spec/01 §1.2): an atom as its string,
+  anything else as it is. `true`, `false` and `nil` are values, not names, so they stay
+  as they are.
+
+  It is how `new/1` holds every name, state and role, so a reader that builds a schema
+  from a document writes the words as the schema holds them.
+
+      iex> Macaw.Data.Schema.spell(:latency)
+      "latency"
+      iex> Macaw.Data.Schema.spell("latency")
+      "latency"
+      iex> Macaw.Data.Schema.spell(true)
+      true
+  """
   @spec spell(term()) :: term()
   def spell(atom) when is_atom(atom) and atom not in @not_names, do: Atom.to_string(atom)
   def spell(value), do: value

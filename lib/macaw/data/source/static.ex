@@ -189,12 +189,63 @@ defmodule Macaw.Data.Source.Static do
 
   defp captured_description(_other), do: {:error, [{[:description], {:type, :description}}]}
 
-  @doc false
-  # A delivery and a description as one static source: the delivery naming the schema's
-  # version, its rows the schema's, nothing supported. The forms read through here too.
-  @spec assembled(Delivery.t(), Description.t(), boolean()) ::
-          {:ok, t()} | {:error, [fault(), ...]}
-  def assembled(%Delivery{} = delivery, %Description{schema: schema} = description, captured) do
+  @doc """
+  A static source from its parts, as `Delivery.new/2` and `Description.new/1` answer them
+  (spec/01 §10.4): `{:ok, source}`, or every fault at once.
+
+  It is how a reader of a document builds the source it read: the parts are values
+  already, so neither is judged again as `capture/2` judges an answer some other source
+  gave. What holds them together is checked:
+  - the delivery names the description's schema version, else `{[:delivery, :schema],
+    {:version, named, described}}`;
+  - the description supports nothing, else `{[:description, :supports], :static}`: one
+    stored answer honors no capability for every request;
+  - the rows are the schema's (`judge/2`), their faults under `[:delivery]`.
+
+  Option `captured:` (a boolean, `false` by default) says whether the delivery is a
+  captured answer, served with its own parameters, or rows, served with the request's.
+  A delivery or a description that is none is `{[:delivery], {:type, :delivery}}` or
+  `{[:description], {:type, :description}}`; options that are no keyword list are
+  `{[], {:type, :keyword}}`, an unknown one `{[key], :unknown_key}`, and a `captured:`
+  that is no boolean `{[:captured], {:type, :boolean}}`.
+  """
+  @spec assemble(term(), term(), term()) :: {:ok, t()} | {:error, [fault(), ...]}
+  def assemble(delivery, description, opts \\ [])
+
+  def assemble(%Delivery{} = delivery, %Description{} = description, opts) do
+    case captured_option(opts) do
+      {:ok, captured} -> assembled(delivery, description, captured)
+      {:error, faults} -> {:error, faults}
+    end
+  end
+
+  def assemble(delivery, description, opts) do
+    parts =
+      [{:delivery, Delivery, delivery}, {:description, Description, description}]
+      |> Enum.reject(fn {_key, module, value} -> is_struct(value, module) end)
+      |> Enum.map(fn {key, _module, _value} -> {[key], {:type, key}} end)
+
+    {:error, parts ++ faults(captured_option(opts))}
+  end
+
+  defp captured_option(opts) do
+    if Keyword.keyword?(opts) do
+      case Enum.flat_map(opts, &captured_fault/1) do
+        [] -> {:ok, Keyword.get(opts, :captured, false)}
+        faults -> {:error, faults}
+      end
+    else
+      {:error, [{[], {:type, :keyword}}]}
+    end
+  end
+
+  defp captured_fault({:captured, value}) when is_boolean(value), do: []
+  defp captured_fault({:captured, _value}), do: [{[:captured], {:type, :boolean}}]
+  defp captured_fault({key, _value}), do: [{[key], :unknown_key}]
+
+  # The parts held together: the delivery naming the schema's version, its rows the
+  # schema's, nothing supported. `capture/2` reaches it after judging its parts again.
+  defp assembled(delivery, %Description{schema: schema} = description, captured) do
     version = Schema.version(schema)
 
     version_faults =
@@ -298,12 +349,31 @@ defmodule Macaw.Data.Source.Static do
 
   # -- the rows judged ----------------------------------------------------------------------
 
-  @doc false
-  # The rows held to the schema, as the kit holds a source's answer: every column described,
-  # every value packing as its field's type, every identity field holding a value. The
-  # table they pack into under the schema's types, which the forms write.
-  @spec judged(Delivery.t(), Schema.t()) :: {:ok, Table.t()} | {:error, [fault(), ...]}
-  def judged(%Delivery{} = delivery, %Schema{} = schema) do
+  @doc """
+  A delivery's rows held to a schema, as the conformance kit holds a source's answer
+  (spec/01 §10.4): `{:ok, table}`, the table the rows pack into under the schema's types,
+  or `{:error, faults}`: every fault of the first check that fails, in this order.
+
+  Every column is described (`{[:rows, name], :undescribed}`), every value packs as its
+  field's type (`{[:rows, name, i], {:type, type}}`, a table's column of another type
+  `{[:rows, name], {:type, type}}`), and every identity field holds a value in each row
+  (`{[:rows, name], :no_identity}`). Tuple rows and a tensor need their names
+  (`Delivery.new/2`'s faults, under `[:rows]`).
+
+  The table is what a writer of the source's rows writes: `new/2` and `assemble/3` judge
+  the rows with it. A delivery or a schema that is none is `{[:delivery], {:type,
+  :delivery}}` or `{[:schema], {:type, :schema}}`.
+  """
+  @spec judge(term(), term()) :: {:ok, Table.t()} | {:error, [fault(), ...]}
+  def judge(%Delivery{} = delivery, %Schema{} = schema), do: judged(delivery, schema)
+
+  def judge(delivery, schema) do
+    {:error,
+     if(is_struct(delivery, Delivery), do: [], else: [{[:delivery], {:type, :delivery}}]) ++
+       if(is_struct(schema, Schema), do: [], else: [{[:schema], {:type, :schema}}])}
+  end
+
+  defp judged(delivery, schema) do
     with :ok <- named(delivery),
          {:ok, packed} <- under(:rows, Delivery.table(delivery)),
          [] <- undescribed(packed, schema),
@@ -474,5 +544,6 @@ defmodule Macaw.Data.Source.Static do
 
   def words({:type, :delivery}), do: "must be a Macaw.Data.Delivery"
   def words({:type, :description}), do: "must be a Macaw.Data.Source.Description"
+  def words({:type, :boolean}), do: "must be true or false"
   def words(_reason), do: nil
 end

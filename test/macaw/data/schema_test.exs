@@ -980,6 +980,40 @@ defmodule Macaw.Data.SchemaTest do
     end
   end
 
+  describe "what a reader builds a schema from (#453)" do
+    @tag verifies: "schema-reader-api"
+    test "spell/1 is how new/1 holds a name, a state and a role: an atom as its string" do
+      assert Schema.spell(:latency) == "latency"
+      assert Schema.spell("latency") == "latency"
+      assert Schema.spell(3) == 3
+
+      for value <- [true, false, nil], do: assert(Schema.spell(value) == value)
+
+      schema = Schema.new!(%{state: %{type: :category, order: [:ok, :down]}})
+      assert Map.keys(schema.fields) == [Schema.spell(:state)]
+
+      assert Schema.fetch(schema, :state, :order) ==
+               {:ok, Enum.map([:ok, :down], &Schema.spell/1)}
+    end
+
+    @tag verifies: "schema-reader-api"
+    test "vocabularies/0 is each closed word list new/1 takes, by its key" do
+      vocabularies = Schema.vocabularies()
+
+      assert Map.keys(vocabularies) |> Enum.sort() == [:metric_kind, :polarity, :type]
+      assert Enum.sort(vocabularies.type) == Enum.sort(Macaw.Data.Table.types())
+
+      for {key, words} <- vocabularies, word <- words do
+        field = %{type: if(key == :type, do: word, else: :number)}
+        field = if key == :type, do: field, else: Map.put(field, key, word)
+        assert {:ok, _schema} = Schema.new(%{f: field}), "#{key}: #{inspect(word)}"
+      end
+
+      assert Schema.words() |> Enum.sort() ==
+               vocabularies |> Map.values() |> List.flatten() |> Enum.sort()
+    end
+  end
+
   describe "no color" do
     # Color terms of every shape a host might hand a schema: none is data's (#446).
     @colors [

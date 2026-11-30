@@ -270,7 +270,7 @@ defmodule Macaw.Data.SourceStaticCaptureTest do
         assert read.delivery.origin == delivery.origin
         assert read.delivery.schema == delivery.schema
         assert {:ok, again} = fetched(read)
-        assert Table.equal?(again.rows, Static.judged(delivery, schema()) |> elem(1))
+        assert Table.equal?(again.rows, Static.judge(delivery, schema()) |> elem(1))
         assert drawn(again) == drawn(delivery)
       end
     end

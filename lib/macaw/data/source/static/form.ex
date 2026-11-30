@@ -2,7 +2,8 @@ defmodule Macaw.Data.Source.Static.Form do
   @moduledoc false
   # A static source's map and JSON forms (spec/01 §10.4): an adapter at the edge, as the
   # schema's is (spec/01 §1.11). `Macaw.Data.Source.Static` holds the public functions and
-  # judges what is read with `Static.assembled/3`, as `capture/2` judges an answer.
+  # judges what is read with `Static.assemble/3` and writes rows `Static.judge/2` packs: public
+  # API only, as every reader's (macaw_data#453), so the readers can live in macaw.
   #
   # The delivery is written as the columns its rows pack into under the schema's types, its
   # served facts and its origin; the description beside it, its schema by `Schema.to_map/1`.
@@ -13,12 +14,14 @@ defmodule Macaw.Data.Source.Static.Form do
 
   @behaviour Macaw.Layers.Version
 
-  import Macaw.Data.Lists, only: [is_proper_list: 1]
-
   alias Macaw.Data.{Delivery, Parameter, Schema, Table}
   alias Macaw.Data.Source.{Description, Static}
   alias Macaw.Layers.{Fault, Version, Vocabulary}
   alias Macaw.Layers.Form, as: Adapter
+
+  # A list a document gave, judged proper: an improper one fails the guard, never raises.
+  # The reader's own, as it reads macaw_data through public API only (macaw_data#453).
+  defguardp is_proper_list(term) when is_list(term) and length(term) >= 0
 
   @stamp Version.stamp()
 
@@ -90,7 +93,7 @@ defmodule Macaw.Data.Source.Static.Form do
   end
 
   defp delivery(%Delivery{} = d, schema) do
-    with {:ok, table} <- Static.judged(d, schema) do
+    with {:ok, table} <- Static.judge(d, schema) do
       columns =
         for name <- Table.names(table) do
           type = Table.column_type(table, name)
@@ -248,7 +251,7 @@ defmodule Macaw.Data.Source.Static.Form do
   # A map form or a JSON document through the gates to a static source: `{:ok, static}`, or
   # the faults of the first gate that refuses it, else every fault of reading it.
   def read(input, opts) when is_map(input) or is_binary(input) do
-    with {:ok, opts} <- Macaw.Data.Options.known(opts, limits: []),
+    with {:ok, opts} <- options(opts),
          :ok <- limits(opts[:limits]),
          [] <- undocumented(input, []),
          {:ok, map} <- Adapter.gates(input, __MODULE__, opts) do
@@ -260,6 +263,23 @@ defmodule Macaw.Data.Source.Static.Form do
   end
 
   def read(_input, _opts), do: {:error, [{[], {:type, :map}}]}
+
+  # The reader's one option, `limits:` (`[]` by default), held here rather than through a
+  # helper of macaw_data's that is not public API (macaw_data#453): a pair of another key
+  # is `{[key], :unknown_key}`, and anything but a proper list of atom-keyed pairs
+  # `{[], {:type, :keyword}}`.
+  defp options(opts) when is_proper_list(opts) do
+    case for(item <- opts, fault = option_fault(item), do: fault) do
+      [] -> {:ok, Keyword.merge([limits: []], opts)}
+      faults -> {:error, faults}
+    end
+  end
+
+  defp options(_opts), do: {:error, [{[], {:type, :keyword}}]}
+
+  defp option_fault({:limits, _value}), do: nil
+  defp option_fault({key, _value}) when is_atom(key), do: {[key], :unknown_key}
+  defp option_fault(_item), do: {[], {:type, :keyword}}
 
   # Limits as `Macaw.Layers.Limits.new/1` takes them, a keyword list or a map, its shape
   # judged here: the kernel reads a list it is given as proper.
@@ -307,7 +327,7 @@ defmodule Macaw.Data.Source.Static.Form do
       [] ->
         case {read_delivery(map["delivery"]), read_description(map["description"])} do
           {{:ok, delivery}, {:ok, description}} when captured == [] ->
-            Static.assembled(delivery, description, map["captured"])
+            Static.assemble(delivery, description, captured: map["captured"])
 
           {delivery, description} ->
             {:error, Fault.sort(captured ++ faults(delivery) ++ faults(description))}
