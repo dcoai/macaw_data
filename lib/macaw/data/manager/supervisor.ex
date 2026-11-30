@@ -88,15 +88,25 @@ defmodule Macaw.Data.Manager.Supervisor do
   The name of one of the supervisor's children, derived from its name: `:registry`,
   `:managers`, `:tasks`, `:tables`, or `:budget`, the budget's table.
 
+      iex> Macaw.Data.Manager.Supervisor.child(MyApp.Managers, :registry)
+      MyApp.Managers.Registry
+      iex> Macaw.Data.Manager.Supervisor.child(MyApp.Managers, :managers)
+      MyApp.Managers.Managers
       iex> Macaw.Data.Manager.Supervisor.child(MyApp.Managers, :tasks)
       MyApp.Managers.Tasks
+      iex> Macaw.Data.Manager.Supervisor.child(MyApp.Managers, :tables)
+      MyApp.Managers.Tables
+      iex> Macaw.Data.Manager.Supervisor.child(MyApp.Managers, :budget)
+      MyApp.Managers.Budget
   """
+  # The suffixes are strings: this module aliases `Tables` and `Budget`, and an alias
+  # would expand into the name (`<name>.Macaw.Data.Manager.Tables`, #464).
   @spec child(atom(), :registry | :managers | :tasks | :tables | :budget) :: atom()
-  def child(name, :registry), do: Module.concat(name, Registry)
-  def child(name, :managers), do: Module.concat(name, Managers)
-  def child(name, :tasks), do: Module.concat(name, Tasks)
-  def child(name, :tables), do: Module.concat(name, Tables)
-  def child(name, :budget), do: Module.concat(name, Budget)
+  def child(name, :registry), do: Module.concat(name, "Registry")
+  def child(name, :managers), do: Module.concat(name, "Managers")
+  def child(name, :tasks), do: Module.concat(name, "Tasks")
+  def child(name, :tables), do: Module.concat(name, "Tables")
+  def child(name, :budget), do: Module.concat(name, "Budget")
 
   @doc """
   One of the options the supervisor `name` was started with, as every manager reads it:

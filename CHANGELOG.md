@@ -16,6 +16,8 @@
 
 ### Changes
 
+- **`Macaw.Data.Manager.Supervisor.child/2` names `:tables` and `:budget` as documented** (#465, #464, dco-tek/macaw/macaw_live#138, spec/01 §6.4.6): `<name>.Tables` and `<name>.Budget`, where an alias in the module expanded them to `<name>.Macaw.Data.Manager.Tables` and `<name>.Macaw.Data.Manager.Budget`. A doctest holds every child's name.
+
 - **The source managers' processes are macaw_data's: `Macaw.Data.Manager` and `Macaw.Data.Manager.Supervisor`** (#461, #450, dco-tek/macaw/macaw#478 decision 6a, spec/01 §6.4.6). A headless pipeline now runs a named source's manager with no macaw_live: the manager process, its budget, its tables' heir, its once-finished asks (`Macaw.Data.Manager.Finished`) and its table reader (`Macaw.Data.Manager.Reader`) moved from macaw_live with their tests. Their links to macaw_live are the supervisor's or passed in. Its `Registry`, managers, turns and tables are the supervisor's children, its call to a manager is its own, and an entry's key digest is the kernel's. The change transport and topic are `notify:` and `topic:`, and whether an owner tells its manager is `told?:`. The messages are tagged `:macaw_data`. A page's overlay read and the reads it holds (`Reader.read/4`, `Read`) name macaw's overlay and drawn states, so they stay with macaw_live for now. macaw_live keeps its own copy until its companion change switches to these.
 
 ## v0.20.1 (2026-11-30)
