@@ -96,7 +96,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
         ok
 
       {:error, faults} ->
-        assert is_binary(Fault.sentence(faults))
+        assert is_binary(Macaw.Base.Fault.sentence(faults, words: &Fault.words/1))
         error = assert_raise Error, bang
         assert error.reason == faults
         error
@@ -395,8 +395,11 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
 
         for answer <- [Window.check(axes, schema), Window.check(request, schema)] do
           case answer do
-            :ok -> :ok
-            {:error, [_ | _] = faults} -> assert is_binary(Fault.sentence(faults))
+            :ok ->
+              :ok
+
+            {:error, [_ | _] = faults} ->
+              assert is_binary(Macaw.Base.Fault.sentence(faults, words: &Fault.words/1))
           end
         end
       end
@@ -857,7 +860,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   defp kept({:ok, monitor}, _was), do: monitor
 
   defp kept({:error, faults}, was) do
-    assert is_binary(Fault.sentence(faults))
+    assert is_binary(Macaw.Base.Fault.sentence(faults, words: &Fault.words/1))
     was
   end
 
@@ -929,6 +932,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
     assert Macaw.Data.Delivery.table(delivery, types: [v: :number]) ==
              {:error, [{[:types], {:type, :map}}]}
 
-    assert Fault.sentence([{[make_ref()], :required}]) =~ ~r/^#Reference<.*>: is required$/
+    assert Macaw.Base.Fault.sentence([{[make_ref()], :required}], words: &Fault.words/1) =~
+             ~r/^#Reference<.*>: is required$/
   end
 end

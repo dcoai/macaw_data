@@ -36,7 +36,7 @@ defmodule Macaw.Data.Derived do
   alias Macaw.Data.Derived.{Last, Sandbox}
   alias Macaw.Data.Derived.Sandbox.Names, as: Spelling
   alias Macaw.Data.Source.{Description, Finish, Order, Request}
-  alias Macaw.Layers.Names
+  alias Macaw.Base.Names
 
   @keys [:id, :from, :schema, :elixir, :function, :per, :input]
   @request_keys [:window, :box, :region, :latest]
@@ -816,7 +816,7 @@ defmodule Macaw.Data.Derived do
   end
 
   # A category value is one of the declared ones by its spelling (`member?/2`): a set
-  # lookup, else the comparison `Macaw.Layers.Names.same?/2` makes (`1` and `1.0`).
+  # lookup, else the comparison `Macaw.Base.Names.same?/2` makes (`1` and `1.0`).
   defp declared?(nil, _value), do: true
 
   defp declared?({set, values}, value),
@@ -1188,15 +1188,10 @@ defmodule Macaw.Data.Derived do
   defp words({:per, {:identity_type, field, input, output}}),
     do: "#{inspect(field)} is #{inspect(output)} here and #{inspect(input)} in its input"
 
-  defp words(reason), do: kernel_words(reason)
-
-  # The kernel's own reasons, read by its adapter (an unknown tag or atom, a limit, a newer
-  # version, a URL refused), in the kernel's words (`Macaw.Layers.Fault`), which never quote
-  # a URL; a reason it does not know either is shown with `inspect/1`.
-  defp kernel_words(reason) do
-    ": " <> words = Macaw.Layers.Fault.format({[], reason}, root: "")
-    words
-  end
+  # Any other reason in the family's general words (`Macaw.Base.Fault.words/2`, an unknown
+  # atom or a newer version among them); a reason they do not know either is shown with
+  # `inspect/1`.
+  defp words(reason), do: Macaw.Base.Fault.words(reason)
 
   defp type_words(:name), do: "a name: a non-empty string or an atom"
   defp type_words(:inputs), do: "a non-empty list of {name, window}"

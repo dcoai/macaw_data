@@ -713,7 +713,8 @@ defmodule Macaw.Data.Source.Telemetry do
 
   @doc "A reason's words (spec/00 §5): this module's, else the library's."
   @spec format_error(term()) :: String.t()
-  def format_error(reason), do: words(reason) || Fault.sentence(reason, words: &words/1)
+  def format_error(reason),
+    do: words(reason) || Macaw.Base.Fault.sentence(reason, words: [&words/1, &Fault.words/1])
 
   @doc false
   @spec words(term()) :: String.t() | nil

@@ -39,7 +39,7 @@ defmodule Macaw.Data.Clock do
   def clock?({module, _arg}) when is_atom(module) do
     Code.ensure_loaded?(module) and
       Enum.all?(@callbacks, fn {fun, arity} ->
-        Macaw.Layers.Callback.exported?(module, fun, arity)
+        Macaw.Base.Callback.exported?(module, fun, arity)
       end)
   end
 

@@ -1349,7 +1349,7 @@ defmodule Macaw.Data.Table.Chunk do
 
   @doc false
   # The chunk's canonical term, what the kernel's digest encodes in its place
-  # (`Macaw.Layers.Digest`): `{"macaw.table.chunk", header, digest}`, its content digest
+  # (`Macaw.Base.Digest`): `{"macaw.table.chunk", header, digest}`, its content digest
   # as a one-chunk table, the one it keeps, else hashed as read; a pending one is warmed.
   @spec canonical(t()) :: {String.t(), [{term(), atom()}], String.t()}
   def canonical(%__MODULE__{header: header, digest: digest}) when is_binary(digest),
@@ -1464,7 +1464,7 @@ defmodule Macaw.Data.Table.Chunk do
   end
 end
 
-defimpl Macaw.Layers.Digest, for: Macaw.Data.Table.Chunk do
+defimpl Macaw.Base.Digest, for: Macaw.Data.Table.Chunk do
   # A chunk's digest is of its contents, never its layout, nor where it sits.
   def canonical(chunk), do: Macaw.Data.Table.Chunk.canonical(chunk)
 end

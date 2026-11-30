@@ -10,7 +10,7 @@ defmodule Macaw.Data.TableChunksTest do
   alias Macaw.Data.Table
   alias Macaw.Data.Table.Chunk
   alias Macaw.Data.Table.Digest
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   import Macaw.Data.Test.Trace, only: [calls: 2]
 
@@ -288,7 +288,7 @@ defmodule Macaw.Data.TableChunksTest do
     test "digest/1 is the SHA-256 of the canonical form" do
       table = chunked([{"n", :number, [1, 2.5, nil]}, {"s", :text, ["ab", nil, "c"]}], [2, 1])
       sha = &:crypto.hash(:sha256, &1)
-      {:ok, header} = Document.encode({"macaw.table", [{"n", :number}, {"s", :text}]})
+      {:ok, header} = Encoding.encode({"macaw.table", [{"n", :number}, {"s", :text}]})
 
       expected =
         sha.([
@@ -311,20 +311,20 @@ defmodule Macaw.Data.TableChunksTest do
     property "the kernel's encoding the digest uses is the kernel's, byte for byte" do
       # The form's version byte is the kernel's encoding version: a new encoding fails
       # here and asks for a new version of the table form with it.
-      assert Document.encoding_version() == 1
+      assert Encoding.version() == 1
 
       check all(term <- data_gen()) do
-        {:ok, bytes} = Document.encode(term)
+        {:ok, bytes} = Encoding.encode(term)
 
-        assert Document.digest(term) ==
+        assert Encoding.digest(term) ==
                  {:ok,
                   :sha256
-                  |> :crypto.hash([Document.encoding_version() | bytes])
+                  |> :crypto.hash([Encoding.version() | bytes])
                   |> Base.encode16(case: :lower)}
 
         # A value no packed form holds is in that encoding in its column's bytes stream.
         sha = &:crypto.hash(:sha256, &1)
-        {:ok, header} = Document.encode({"macaw.table", [{"x", :term}]})
+        {:ok, header} = Encoding.encode({"macaw.table", [{"x", :term}]})
 
         expected =
           sha.([1, header, <<1::64>>, sha.(<<7>>), sha.(<<0::64>>), sha.(bytes)])
@@ -407,9 +407,9 @@ defmodule Macaw.Data.TableChunksTest do
 
       one = %LaidOut{rows: [1, 2], layout: :rows}
       other = %LaidOut{rows: [1, 2], layout: :columns}
-      {:ok, bytes} = Document.encode(one)
-      assert Document.encode(other) == {:ok, bytes}
-      assert Document.digest(one) == Document.digest({"test.laid_out", [1, 2]})
+      {:ok, bytes} = Encoding.encode(one)
+      assert Encoding.encode(other) == {:ok, bytes}
+      assert Encoding.digest(one) == Encoding.digest({"test.laid_out", [1, 2]})
 
       assert Table.digest(Table.new!([{"x", :term, [one]}])) ==
                Table.digest(Table.new!([{"x", :term, [other]}]))

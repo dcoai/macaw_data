@@ -13,17 +13,18 @@ defmodule Macaw.Data.Table.Digest do
   # segment ends never reaches the digest. The streams are near-buffers for the packed
   # forms: a chunk's digest costs about as much as hashing its buffers once.
   #
-  # The header and a value no packed form holds are in the kernel's own encoding,
-  # `Macaw.Layers.Document.encode/1` (macaw_layers 0.5.0), so a change to it moves these
-  # digests with `Document.digest/1`'s: there is one encoder in the family.
+  # The header and a value no packed form holds are in the family's own encoding,
+  # `Macaw.Base.Encoding.encode/1` (macaw_base's, until macaw_layers 0.5.0 the kernel's),
+  # so a change to it moves these digests with `Encoding.digest/1`'s: there is one encoder
+  # in the family.
 
+  alias Macaw.Base.Encoding
   alias Macaw.Data.Table.Canonical
   alias Macaw.Data.Table.Chunk
   alias Macaw.Data.Table.Column
-  alias Macaw.Layers.Document
 
   # The version of this form. It is this library's: the canonical streams are its own. It
-  # equals the kernel's `Document.encoding_version/0`, which a test pins, so a new kernel
+  # equals the family's `Encoding.version/0`, which a test pins, so a new kernel
   # encoding fails that test and asks for a new version of this form with it.
   @encoding 1
 
@@ -83,7 +84,7 @@ defmodule Macaw.Data.Table.Digest do
   @rows 8192
 
   @doc false
-  # A table's canonical term (`Macaw.Layers.Digest`, spec/01 §1.1.2): what the kernel's
+  # A table's canonical term (`Macaw.Base.Digest`, spec/01 §1.1.2): what the kernel's
   # digest encodes in its place, `{"macaw.table", header, digests}`. `digests` are the
   # content digests, each as a one-chunk table under `header`, of its rows `@rows` at a
   # time from the first, the last run shorter: the digests a canonical rebuild's chunks
@@ -146,7 +147,7 @@ defmodule Macaw.Data.Table.Digest do
   end
 
   @doc false
-  # A chunk's canonical term (`Macaw.Layers.Digest`): `{"macaw.table.chunk", header,
+  # A chunk's canonical term (`Macaw.Base.Digest`): `{"macaw.table.chunk", header,
   # digest}`, its content digest as a one-chunk table, read where it keeps one and else
   # hashed as read. Its id is where it sits, not its contents, so it is not in the term,
   # as a table's origin is not in its.
@@ -156,14 +157,14 @@ defmodule Macaw.Data.Table.Digest do
     do: {"macaw.table.chunk", header, digest}
 
   @doc false
-  # The kernel's digest (`Macaw.Layers.Document.digest/1`) of a term this library built
+  # The kernel's digest (`Macaw.Base.Encoding.digest/1`) of a term this library built
   # from parts already judged data: a chunk's derivation and combined id (its inputs' ids
   # and versions and a step key), a step's identity over a checked node, a registry's
   # names, a schema's normalized fields. Such a term is data by construction, so a fault
   # here is a defect in this library, raised as a named invariant (`built_not_data/1`).
   @spec term(term()) :: String.t()
   def term(value) do
-    case Document.digest(value) do
+    case Encoding.digest(value) do
       {:ok, digest} -> digest
       {:error, faults} -> built_not_data(faults)
     end
@@ -179,14 +180,14 @@ defmodule Macaw.Data.Table.Digest do
   Whether a value is data the kernel's digest encodes: an atom, a number, a bitstring,
   and proper lists, tuples and maps of data. A function, a PID, a reference, a port and an
   improper list are not. A struct is judged as the kernel encodes it, by its canonical
-  term (`Macaw.Layers.Digest`), which unless its type says otherwise is its map.
+  term (`Macaw.Base.Digest`), which unless its type says otherwise is its map.
   """
   @spec data?(term()) :: boolean()
   def data?(v) when is_atom(v) or is_number(v) or is_bitstring(v), do: true
   def data?(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> data?()
 
   def data?(%_{} = struct) do
-    case Macaw.Layers.Digest.canonical(struct) do
+    case Macaw.Base.Digest.canonical(struct) do
       ^struct -> map?(struct)
       canonical -> data?(canonical)
     end
@@ -205,14 +206,14 @@ defmodule Macaw.Data.Table.Digest do
   defp list?(_improper), do: false
 
   @doc false
-  # The kernel's encoding (`Macaw.Layers.Document.encode/1`, its version byte aside) of a
+  # The kernel's encoding (`Macaw.Base.Encoding.encode/1`, its version byte aside) of a
   # term this library holds as data: a table's header, which it builds from names and
   # types, or a column's value no packed form holds, judged with `data?/1` as the column
   # was built. A fault here is a defect in this library, the named invariant
   # (`built_not_data/1`).
   @spec encode(term()) :: iodata()
   def encode(term) do
-    case Document.encode(term) do
+    case Encoding.encode(term) do
       {:ok, bytes} -> bytes
       {:error, faults} -> built_not_data(faults)
     end

@@ -31,8 +31,8 @@ defmodule Macaw.Data.Table do
   **A table's identity is its contents** (spec/01 §1.1.2): `equal?/2` and `digest/1` read
   the values, never the layout, so the same rows chunked two ways are one value. `t()` is
   opaque, and `==` on the struct is not a table's equality. The kernel's digest
-  (`Macaw.Layers.Document.digest/1`) of a term holding a table follows `equal?/2` too:
-  a table's canonical term (`Macaw.Layers.Digest`) is its contents'.
+  (`Macaw.Base.Encoding.digest/1`) of a term holding a table follows `equal?/2` too:
+  a table's canonical term (`Macaw.Base.Digest`) is its contents'.
 
   **A column is read where it lies** (spec/01 §1.1.6): `packed/2` and `window/4` hand over
   its chunks' own buffers, whose layout the encoding table there fixes within 0.x, and
@@ -723,7 +723,7 @@ defmodule Macaw.Data.Table do
 
   @doc false
   # The table's canonical term, what the kernel's digest encodes in its place
-  # (`Macaw.Layers.Digest`, spec/01 §1.1.2): `{"macaw.table", header, digests}`, its
+  # (`Macaw.Base.Digest`, spec/01 §1.1.2): `{"macaw.table", header, digests}`, its
   # header and the content digests of its rows a canonical chunk at a time, equal exactly
   # when `equal?/2` holds. Whole canonical chunks give the digests they keep.
   @spec canonical(t()) :: {String.t(), [{name(), type()}], [String.t()]}
@@ -880,7 +880,7 @@ defmodule Macaw.Data.Table do
   defdelegate temporal?(value), to: Edge
 end
 
-defimpl Macaw.Layers.Digest, for: Macaw.Data.Table do
+defimpl Macaw.Base.Digest, for: Macaw.Data.Table do
   # A table's digest is of its contents, never its layout (spec/01 §1.1.2).
   def canonical(table), do: Macaw.Data.Table.canonical(table)
 end

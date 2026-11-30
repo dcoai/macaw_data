@@ -5,7 +5,7 @@ defmodule Macaw.Data.Derived.Columns do
 
   A function whose source reads its inputs as columns (`input: :columns`) is handed each
   input as a `Macaw.Data.Table`, and reads it through these. A column is named by either
-  spelling, its atom or its string (`Macaw.Layers.Names.same?/2`), as a row's field is
+  spelling, its atom or its string (`Macaw.Base.Names.same?/2`), as a row's field is
   read.
 
   **Every accessor answers `{:ok, value}` or `{:error, reason}`**, and raises on no input.
@@ -67,7 +67,7 @@ defmodule Macaw.Data.Derived.Columns do
   alias Macaw.Data.{Exact, Native, Table}
   alias Macaw.Data.Source.Order
   alias Macaw.Data.Table.{Bitmap, Chunk, Column}
-  alias Macaw.Layers.Names
+  alias Macaw.Base.Names
 
   @typedoc "A column's name, by either spelling."
   @type name :: atom() | String.t()

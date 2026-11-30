@@ -741,7 +741,7 @@ defmodule Macaw.Data.SchemaTest do
       schema = Schema.new!(%{v: %{type: :number}, s: %{type: :category, status: %{ok: :good}}})
 
       assert {:ok, Schema.version(schema)} ==
-               Macaw.Layers.Document.digest(%{
+               Macaw.Base.Encoding.digest(%{
                  "fields" => %{
                    "v" => %{type: :number},
                    "s" => %{type: :category, status: %{"ok" => "good"}}

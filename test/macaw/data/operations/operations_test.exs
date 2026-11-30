@@ -267,7 +267,7 @@ defmodule Macaw.Data.OperationsTest do
       %Registry{transforms: transforms, aggregates: aggregates} = registry = registry()
 
       assert {:ok, Operations.digest(registry)} ==
-               Macaw.Layers.Document.digest(%{
+               Macaw.Base.Encoding.digest(%{
                  "transforms" => transforms,
                  "aggregates" => aggregates
                })
@@ -303,7 +303,7 @@ defmodule Macaw.Data.OperationsTest do
 
       # The same name and options under another module are another step.
       assert Operations.step_digest(registry, a) !=
-               Macaw.Layers.Document.digest(%{"module" => Macaw.Data.Test.Ops.Twin, "node" => a})
+               Macaw.Base.Encoding.digest(%{"module" => Macaw.Data.Test.Ops.Twin, "node" => a})
 
       assert Operations.step_digest(registry, %{"op" => "nope"}) ==
                {:error, {["op"], {:unknown, :transform, "nope"}}}

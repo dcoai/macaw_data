@@ -13,7 +13,7 @@ defmodule Macaw.Data.Operations.StepIdentityTest do
   alias Macaw.Data.Operations.Transforms.{Lttb, M4}
   alias Macaw.Data.Source.Finish
   alias Macaw.Data.Test.Storage
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   # lttb and m4 as a series reduction ran them before macaw_data#422: by the same name, but
   # no step, so the reduction gives each series' run no identity and every run digests its
@@ -151,7 +151,7 @@ defmodule Macaw.Data.Operations.StepIdentityTest do
   # module and the node `keyed/1` names, computed by each run.
   defp keyed_digest(module, node) do
     keyed = if function_exported?(module, :keyed, 1), do: module.keyed(node), else: node
-    {:ok, digest} = Document.digest(%{"module" => module, "node" => keyed})
+    {:ok, digest} = Encoding.digest(%{"module" => module, "node" => keyed})
     digest
   end
 

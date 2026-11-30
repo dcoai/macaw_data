@@ -12,7 +12,7 @@ defmodule Macaw.Data.TableIdentityTest do
   alias Macaw.Data.Table
   alias Macaw.Data.Table.Chunk
   alias Macaw.Data.Table.Digest
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   import Macaw.Data.Test.Trace, only: [calls: 2]
 
@@ -283,7 +283,7 @@ defmodule Macaw.Data.TableIdentityTest do
       refute Chunk.id(a) == Chunk.id(b)
       # A view from slot 0 keeps the step key itself, as a per-row step's output does.
       assert Chunk.id(whole) == {Chunk.id(chunk), key}
-      assert {:ok, Chunk.version(whole)} == Document.digest({[Chunk.version(chunk)], key})
+      assert {:ok, Chunk.version(whole)} == Encoding.digest({[Chunk.version(chunk)], key})
     end
 
     @tag verifies: "table-gather-slots"
@@ -319,14 +319,14 @@ defmodule Macaw.Data.TableIdentityTest do
       {:ok, out} = step(input, key, [2, 3])
       assert Chunk.id(out) == {Chunk.id(input), key}
       assert Chunk.digest(out) == nil
-      assert {:ok, Chunk.version(out)} == Document.digest({[Chunk.version(input)], key})
+      assert {:ok, Chunk.version(out)} == Encoding.digest({[Chunk.version(input)], key})
       assert Chunk.size(out) == 2
 
       {:ok, next} = step(out, {"take", %{"n" => 1}}, [2])
       assert Chunk.id(next) == {{Chunk.id(input), key}, {"take", %{"n" => 1}}}
 
       assert {:ok, Chunk.version(next)} ==
-               Document.digest({[Chunk.version(out)], {"take", %{"n" => 1}}})
+               Encoding.digest({[Chunk.version(out)], {"take", %{"n" => 1}}})
     end
 
     @tag verifies: "table-derivation"
@@ -338,12 +338,12 @@ defmodule Macaw.Data.TableIdentityTest do
       {:ok, sorted} = Chunk.combine([a, b], key, [{"v", :number, [1, 2, 3]}])
 
       {:ok, combined} =
-        Document.digest({key, [{Chunk.id(a), Chunk.version(a)}, {Chunk.id(b), Chunk.version(b)}]})
+        Encoding.digest({key, [{Chunk.id(a), Chunk.version(a)}, {Chunk.id(b), Chunk.version(b)}]})
 
       assert Chunk.id(sorted) == {:combined, combined}
 
       assert {:ok, Chunk.version(sorted)} ==
-               Document.digest({[Chunk.version(a), Chunk.version(b)], key})
+               Encoding.digest({[Chunk.version(a), Chunk.version(b)], key})
 
       assert Chunk.digest(sorted) == nil
     end

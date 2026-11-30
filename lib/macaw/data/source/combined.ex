@@ -821,7 +821,8 @@ defmodule Macaw.Data.Source.Combined do
 
   @doc "A reason's words (spec/00 §5): this module's, else the library's."
   @spec format_error(term()) :: String.t()
-  def format_error(reason), do: words(reason) || Fault.sentence(reason, words: &words/1)
+  def format_error(reason),
+    do: words(reason) || Macaw.Base.Fault.sentence(reason, words: [&words/1, &Fault.words/1])
 
   @doc false
   @spec words(term()) :: String.t() | nil
@@ -852,10 +853,14 @@ defmodule Macaw.Data.Source.Combined do
   end
 
   def words({:combined_part, i, faults}),
-    do: "part #{i}'s delivery cannot be read in the first's words: " <> Fault.sentence(faults)
+    do:
+      "part #{i}'s delivery cannot be read in the first's words: " <>
+        Macaw.Base.Fault.sentence(faults, words: &Fault.words/1)
 
   def words({:combined_delivery, faults}),
-    do: "the parts' served facts make no delivery: " <> Fault.sentence(faults)
+    do:
+      "the parts' served facts make no delivery: " <>
+        Macaw.Base.Fault.sentence(faults, words: &Fault.words/1)
 
   def words(_reason), do: nil
 end

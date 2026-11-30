@@ -13,7 +13,7 @@ defmodule Macaw.Data.Source.Finish.Columns do
   alias Macaw.Data.{Schema, Table, Window}
   alias Macaw.Data.Source.Order
   alias Macaw.Data.Table.{Bitmap, Chunk, Column, Subset}
-  alias Macaw.Layers.Names
+  alias Macaw.Base.Names
 
   @doc false
   # The table's column a schema field names, by either spelling, or `nil`.

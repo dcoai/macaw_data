@@ -122,14 +122,20 @@ defmodule Macaw.Data.ErrorTest do
   describe "the formatter" do
     @tag verifies: "data-errors-twins"
     test "words a fault list by path, a bare reason, a module's own reason and an unknown one" do
-      assert Fault.sentence([{[:a, 0], :required}, {[], {:type, :keyword}}], root: "opts") ==
+      sentence = fn reason, opts ->
+        Macaw.Base.Fault.sentence(reason, Keyword.put_new(opts, :words, &Fault.words/1))
+      end
+
+      assert sentence.([{[:a, 0], :required}, {[], {:type, :keyword}}], root: "opts") ==
                "a[0]: is required; opts: must be a keyword list"
 
-      assert Fault.sentence({:rank, 3}) ==
+      assert sentence.({:rank, 3}, []) ==
                "is a tensor of rank 3; a source's tensor has rank 1 or 2"
 
-      assert Fault.sentence([{[:x], :mine}], words: fn :mine -> "is mine" end) == "x: is mine"
-      assert Fault.sentence([{[:x], {:odd, 1}}]) == "x: {:odd, 1}"
+      assert sentence.([{[:x], :mine}], words: [fn :mine -> "is mine" end, &Fault.words/1]) ==
+               "x: is mine"
+
+      assert sentence.([{[:x], {:odd, 1}}], []) == "x: {:odd, 1}"
     end
 
     @tag verifies: "data-errors-twins"

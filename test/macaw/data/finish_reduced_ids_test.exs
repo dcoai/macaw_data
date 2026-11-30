@@ -10,7 +10,7 @@ defmodule Macaw.Data.FinishReducedIdsTest do
   alias Macaw.Data.{Delivery, Schema, Table}
   alias Macaw.Data.Source.{Description, Finish, Request}
   alias Macaw.Data.Table.Chunk
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   @now ~U[2026-11-12 12:00:00Z]
   @schema Schema.new!(%{"t" => %{type: :number, window: true}, "v" => %{type: :number}})
@@ -52,7 +52,7 @@ defmodule Macaw.Data.FinishReducedIdsTest do
     assert Chunk.id(picked) == {Chunk.id(chunk), key}
 
     assert {:ok, Chunk.version(picked)} ==
-             Document.digest({[Chunk.version(chunk)], {key, [0, 5, 99]}})
+             Encoding.digest({[Chunk.version(chunk)], {key, [0, 5, 99]}})
 
     assert Chunk.values(picked, "t", 0, 3) == [0, 5, 99]
 
@@ -64,7 +64,7 @@ defmodule Macaw.Data.FinishReducedIdsTest do
     from_ten = Chunk.pick(chunk, 10, 90, [0, 89], key)
 
     assert {:ok, Chunk.version(from_ten)} ==
-             Document.digest({[Chunk.version(chunk)], {key, [10, 99]}})
+             Encoding.digest({[Chunk.version(chunk)], {key, [10, 99]}})
   end
 
   @tag verifies: "table-reduced-ids"

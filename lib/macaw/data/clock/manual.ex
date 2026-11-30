@@ -25,7 +25,7 @@ defmodule Macaw.Data.Clock.Manual do
   Starts a manual clock at `at:` (a UTC `DateTime`, required): `{:ok, pid}`, or
   `{:error, [{[:at], :required}]}` / `{:error, [{[:at], {:type, :time}}]}`.
   """
-  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Layers.Fault.t()]}
+  @spec start_link(keyword()) :: GenServer.on_start() | {:error, [Macaw.Base.Fault.t()]}
   def start_link(opts) when is_list(opts) do
     case Keyword.fetch(opts, :at) do
       {:ok, %DateTime{} = at} -> GenServer.start_link(__MODULE__, at)

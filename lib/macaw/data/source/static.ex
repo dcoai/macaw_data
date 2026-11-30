@@ -463,7 +463,9 @@ defmodule Macaw.Data.Source.Static do
   def format_error({[:schema | path], reason}) when path != [],
     do: "schema." <> Schema.format_error({path, reason})
 
-  def format_error(reason), do: Fault.sentence(reason, words: &words/1, root: "static source")
+  def format_error(reason),
+    do:
+      Macaw.Base.Fault.sentence(reason, words: [&words/1, &Fault.words/1], root: "static source")
 
   defp message(faults), do: "not a static source: " <> format_error(faults)
 

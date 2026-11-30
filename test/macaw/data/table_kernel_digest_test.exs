@@ -2,7 +2,7 @@ defmodule Macaw.Data.TableKernelDigestTest do
   @moduledoc """
   The kernel's digest of a table is of its contents, never its layout (spec/01 §1.1.2;
   macaw_data#220): `Macaw.Data.Table` and `Macaw.Data.Table.Chunk` implement
-  `Macaw.Layers.Digest`, so `Macaw.Layers.Document.digest/1` of any term holding one
+  `Macaw.Base.Digest`, so `Macaw.Base.Encoding.digest/1` of any term holding one
   follows `Macaw.Data.Table.equal?/2`.
   """
   use ExUnit.Case, async: true
@@ -13,14 +13,14 @@ defmodule Macaw.Data.TableKernelDigestTest do
   alias Macaw.Data.Table
   alias Macaw.Data.Table.Chunk
   alias Macaw.Data.Table.Digest
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   import Macaw.Data.Test.Trace, only: [calls: 2]
 
   @rows Table.chunk_rows()
 
   defp digest!(term) do
-    {:ok, digest} = Document.digest(term)
+    {:ok, digest} = Encoding.digest(term)
     digest
   end
 
@@ -94,7 +94,7 @@ defmodule Macaw.Data.TableKernelDigestTest do
 
   describe "a table's kernel digest" do
     @tag verifies: "table-kernel-digest"
-    property "equal tables in every layout give one Document.digest/1; one changed value another" do
+    property "equal tables in every layout give one Encoding.digest/1; one changed value another" do
       check all(
               columns <- columns_gen(),
               n = length(elem(hd(columns), 2)),

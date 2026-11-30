@@ -133,7 +133,7 @@ defmodule Macaw.Data.Operations do
 
   # The digest names the term under "node", so the rest of its path is the node's.
   defp identity(module, node) do
-    case Macaw.Layers.Document.digest(%{"module" => module, "node" => node}) do
+    case Macaw.Base.Encoding.digest(%{"module" => module, "node" => node}) do
       {:ok, digest} -> {:ok, digest}
       {:error, [{["node" | path], :not_data} | _]} -> {:error, {path, :not_data}}
     end

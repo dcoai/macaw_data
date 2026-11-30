@@ -4,7 +4,11 @@
 #     elixir ci/adopter_boot.exs [--ref REF] [--work DIR]
 #
 # - The package is `mix hex.build --unpack` of the working tree, or, with `--ref`, of
-#   `git archive REF` (its dependencies fetched first), as a release is checked.
+#   `git archive REF` (its dependencies fetched first), as a release is checked. While a
+#   family dependency is pinned by git until the family's release (macaw_base,
+#   dco-tek/macaw/macaw#478), Hex refuses to build a package, so the package is the files
+#   `package()` names, its exclude patterns applied, as Hex would unpack them; the adopter
+#   then fetches the git dependency as an adopter of the release would fetch it from Hex.
 # - The package must hold no `.Elixir*` file: Zigler writes `.Elixir.<Module>.zig` beside a
 #   module it compiles, and a package built from such a checkout would carry it.
 # - The adopter depends on the package by path and lists no zigler, so the native kernels
@@ -42,7 +46,7 @@ defmodule AdopterBoot do
     source = source(opts[:ref], work)
     pkg = Path.join(work, "pkg")
     File.rm_rf!(pkg)
-    run!("hex.build", source, ["hex.build", "--unpack", "-o", pkg], @clean_env)
+    package(source, pkg)
 
     faults = dotfiles(pkg) ++ boot(pkg, Path.join(work, "adopter"))
 
@@ -73,6 +77,48 @@ defmodule AdopterBoot do
     :ok = :erl_tar.extract(String.to_charlist(tar), [{:cwd, String.to_charlist(dir)}])
     run!("deps.get (source)", dir, ["deps.get"], @clean_env)
     dir
+  end
+
+  # Hex's package, unpacked; or, while Hex refuses only because a dependency is not on Hex
+  # (a git pin before the family's release), the same files copied as Hex selects them.
+  defp package(source, pkg) do
+    case run("hex.build", source, ["hex.build", "--unpack", "-o", pkg], @clean_env) do
+      {_out, 0} ->
+        :ok
+
+      {out, status} ->
+        if out =~ "only Hex packages can be dependencies" do
+          IO.puts("\n==> a dependency is not on Hex yet: the package's files copied instead")
+          copy_package(source, pkg)
+        else
+          IO.puts("adopter boot FAILED: hex.build exited #{status}")
+          System.halt(1)
+        end
+    end
+  end
+
+  # `package()`'s `files:`, every file under each (dotfiles too), less its
+  # `exclude_patterns:`, as Hex expands them.
+  defp copy_package(source, pkg) do
+    Mix.start()
+
+    package =
+      Mix.Project.in_project(:macaw_data, source, fn _ -> Mix.Project.config()[:package] end)
+
+    excluded = Keyword.get(package, :exclude_patterns, [])
+
+    for entry <- Keyword.fetch!(package, :files),
+        path <- [
+          Path.join(source, entry)
+          | Path.wildcard(Path.join([source, entry, "**"]), match_dot: true)
+        ],
+        File.regular?(path),
+        relative = Path.relative_to(path, source),
+        not Enum.any?(excluded, &Regex.match?(&1, relative)) do
+      target = Path.join(pkg, relative)
+      File.mkdir_p!(Path.dirname(target))
+      File.cp!(path, target)
+    end
   end
 
   defp dotfiles(pkg) do
@@ -125,14 +171,20 @@ defmodule AdopterBoot do
     errors ++ loaded ++ telemetry
   end
 
-  # A command's whole output, printed; a failed command fails the check at once.
-  defp run!(label, dir, args, env, exe \\ "mix") do
+  # A command's whole output, printed, and its exit status.
+  defp run(label, dir, args, env, exe \\ "mix") do
     IO.puts("\n==> #{label}: #{exe} #{Enum.join(args, " ")} (in #{dir})")
 
     {out, status} =
       System.cmd(System.find_executable(exe), args, cd: dir, env: env, stderr_to_stdout: true)
 
     IO.write(out)
+    {out, status}
+  end
+
+  # A command's whole output; a failed command fails the check at once.
+  defp run!(label, dir, args, env, exe \\ "mix") do
+    {out, status} = run(label, dir, args, env, exe)
 
     if status != 0 do
       IO.puts("adopter boot FAILED: #{label} exited #{status}")

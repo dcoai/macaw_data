@@ -1,70 +1,26 @@
 defmodule Macaw.Data.Fault do
   @moduledoc """
-  The library's one fault-to-sentence formatter (spec/00 §5): an `{:error, reason}`'s
-  term as the words a person reads.
+  The library's words for its own fault reasons (spec/00 §5), given to the family's one
+  formatter, `Macaw.Base.Fault` (macaw_base spec/01 §3), as `words:`.
 
-  A reason is a list of faults, `{path, reason}` each, or one bare reason. A fault reads
-  `path: words`, its path as `Macaw.Layers.Fault.format_path/2` writes it with the empty
-  path named by `root:`, and the faults of a list are joined by `"; "`:
+  A reason is a list of faults, `{path, reason}` each, or one bare reason, and
+  `Macaw.Base.Fault.sentence/2` words it: a fault as `path: words`, the empty path named
+  by `root:` (`"value"` by default), the faults of a list joined by `"; "`. The words come
+  from the caller's `words:` in order, then the family's general words, then the term:
 
-      iex> Macaw.Data.Fault.sentence([{[:temp], {:length, 3}}, {[:at, 1], {:type, :time}}])
+      iex> Macaw.Base.Fault.sentence(
+      ...>   [{[:temp], {:length, 3}}, {[:at, 1], {:type, :time}}],
+      ...>   words: [&Macaw.Data.Fault.words/1]
+      ...> )
       "temp: must hold 3 values, as the first column does; at[1]: must be a time: a DateTime, a NaiveDateTime or a Date"
-      iex> Macaw.Data.Fault.sentence([{[], {:rank, 3}}], root: "source")
+      iex> Macaw.Base.Fault.sentence([{[], {:rank, 3}}], root: "source", words: &Macaw.Data.Fault.words/1)
       "source: is a tensor of rank 3; a source's tensor has rank 1 or 2"
 
-  The words are the library's reason vocabulary (`words/1`), then the kernel's
-  (`Macaw.Layers.Fault`), so a reason reads one way whichever function answered it. A
-  module with words of its own gives them as `words:`, tried first. A reason none of them
-  words reads as its term, never dropped.
+  So a reason reads one way whichever function answered it. A module with words of its
+  own gives them first, `words: [&own/1, &Macaw.Data.Fault.words/1]`. Because the
+  library's words come before the general ones, its `:unknown_key`, `:not_data` and
+  `{:type, :time}` read in its own terms.
   """
-
-  alias Macaw.Layers.Fault, as: LayersFault
-
-  @typedoc "A fault: where, and why."
-  @type t :: {LayersFault.path(), term()}
-
-  @typedoc "`sentence/2`'s options."
-  @type option :: {:root, String.t()} | {:words, (term() -> String.t() | nil)}
-
-  @doc """
-  An `{:error, reason}`'s term as one sentence: each fault of a list as `path: words`,
-  joined by `"; "`, or a bare reason's words.
-
-  Options:
-  - `root:` the name of the empty path, `"value"` by default;
-  - `words:` a module's own words for a reason, `nil` for one it does not word.
-  """
-  @spec sentence(term(), [option()]) :: String.t()
-  def sentence(reason, opts \\ [])
-
-  def sentence([_ | _] = faults, opts) do
-    if Enum.all?(faults, &fault?/1),
-      do: Enum.map_join(faults, "; ", &format(&1, opts)),
-      else: reason_words(faults, opts)
-  end
-
-  def sentence(reason, opts) do
-    if fault?(reason), do: format(reason, opts), else: reason_words(reason, opts)
-  end
-
-  @doc "One fault as `path: words`, with `sentence/2`'s options."
-  @spec format(t(), [option()]) :: String.t()
-  def format({path, reason}, opts \\ []) do
-    "#{LayersFault.format_path(Enum.map(path, &step/1), root: Keyword.get(opts, :root, "value"))}: " <>
-      reason_words(reason, opts)
-  end
-
-  # A module in a path reads as Elixir writes it, `String`, not `Elixir.String`.
-  defp step(atom) when is_atom(atom) do
-    case Atom.to_string(atom) do
-      "Elixir." <> _ -> inspect(atom)
-      _other -> atom
-    end
-  end
-
-  defp step(key) when is_binary(key) or is_integer(key), do: key
-  # A key of a caller's term that is neither, a reference or a tuple, read as Elixir writes it.
-  defp step(other), do: inspect(other)
 
   @doc """
   The words of a reason in the library's vocabulary, `nil` for a reason it does not word.
@@ -158,17 +114,6 @@ defmodule Macaw.Data.Fault do
   defp type_words(:modules), do: "a list of modules"
   defp type_words(:names), do: "names: a list of column names"
   defp type_words(_type), do: nil
-
-  # A module's own words, then the library's, then the kernel's; else the term itself.
-  defp reason_words(reason, opts) do
-    own = Keyword.get(opts, :words, fn _reason -> nil end)
-
-    own.(reason) || words(reason) ||
-      LayersFault.format({[], reason}, root: "") |> String.replace_prefix(": ", "")
-  end
-
-  defp fault?({path, _reason}) when is_list(path), do: true
-  defp fault?(_other), do: false
 
   defp list(allowed), do: Enum.map_join(allowed, ", ", &inspect/1)
 end

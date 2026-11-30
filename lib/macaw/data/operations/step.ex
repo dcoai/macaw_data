@@ -40,7 +40,7 @@ defmodule Macaw.Data.Operations.Step do
   alias Macaw.Data.Table
   alias Macaw.Data.Table.Chunk
   alias Macaw.Data.Table.Digest
-  alias Macaw.Layers.Document
+  alias Macaw.Base.Encoding
 
   @typedoc "A per-row step's selection of a view's rows."
   @type selection ::
@@ -225,7 +225,7 @@ defmodule Macaw.Data.Operations.Step do
 
   # The digest names the term under "node", so the node's key holding it is next.
   defp digest(module, node) do
-    case Document.digest(%{"module" => module, "node" => node}) do
+    case Encoding.digest(%{"module" => module, "node" => node}) do
       {:ok, digest} -> {:ok, digest}
       {:error, [{["node", key | _], :not_data} | _]} -> {:error, {key, :not_data}}
     end

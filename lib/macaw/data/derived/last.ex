@@ -14,7 +14,7 @@ defmodule Macaw.Data.Derived.Last do
 
   alias Macaw.Data.{Derived, Schema, Table}
   alias Macaw.Data.Table.{Chunk, Subset}
-  alias Macaw.Layers.Names
+  alias Macaw.Base.Names
 
   @doc false
   @spec window(Table.t(), pos_integer(), Schema.t()) :: Table.t()

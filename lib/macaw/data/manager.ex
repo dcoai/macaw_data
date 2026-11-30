@@ -81,11 +81,11 @@ defmodule Macaw.Data.Manager do
     {name, entry_digest(entry), reads, viewer}
   end
 
-  # The kernel's digest of a term (`Macaw.Layers.Document.digest/1`), or, for a term it
+  # The kernel's digest of a term (`Macaw.Base.Encoding.digest/1`), or, for a term it
   # can't digest (a viewer holding a PID, say), the SHA-256 of its external form: a key
   # need only be one for equal terms on its node.
   defp digest(term) do
-    case Macaw.Layers.Document.digest(term) do
+    case Macaw.Base.Encoding.digest(term) do
       {:ok, digest} ->
         digest
 

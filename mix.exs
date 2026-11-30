@@ -60,9 +60,14 @@ defmodule Macaw.Data.MixProject do
 
   defp deps do
     [
-      # The document kernel (macaw_compose spec/00 §4): names, vocabularies, the scan and
-      # limits a schema's JSON is read through, and the digest that is its version.
-      {:macaw_layers, "~> 0.5.0"},
+      # What every Macaw package shares (spec/00 §1): names, faults and their formatter, the
+      # canonical encoding and digest that is a schema's version, and the optional-callback
+      # check. Pinned to its main by commit, at macaw_base#1's merge, until the family's
+      # release (dco-tek/macaw/macaw#478 step 3). CI fetches it like the family's other git
+      # dependencies, and macaw_base's job token allowlist names this project.
+      {:macaw_base,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_base.git",
+       ref: "3da126d35435f7a44625d5063780258964c8bec1"},
       # UCUM codes read as the standard defines them (spec/03 §1); macaw's rules sit on top
       # in Macaw.Data.Unit.
       {:ucum, "~> 0.7.0"},

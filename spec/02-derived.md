@@ -5,7 +5,7 @@ A **derived source** (visualize's *virtual source*) is a source computed from ot
 - **inputs are sources** ([01 §2](01-sources.md#sources-contract)), by name, and their answers are `Macaw.Data.Delivery`s;
 - **a derived source is itself a source**, so it is another's input and a slot's source, held to the conformance kit ([01 §9](01-sources.md#sources-conformance));
 - **the context has no clock and no variables**: a variable, a selection, anything else a function depends on is an input like any other;
-- **names, forms and limits are `macaw_layers`'s**;
+- **names are `macaw_base`'s** (`Macaw.Base.Names`), and a derived source's forms are macaw's ([§1.5](#derived-forms));
 - **registration is explicit and default closed**: a host passes its function modules, and no application environment is read.
 
 The function is Elixir, never a language of this library's own: either a `defsource` in a host module, the host's own trusted code (§7), or **source text stored in a document**, which is untrusted, since a builder, a store or a shared host can put any text there. The sandbox (§6) is the checker every stored function passes before it is compiled, the compile-once cache, and the bounded runner every function, stored or the host's, is called through. Its design follows Dune's (an allowlist of `{module, function, arity}` triples, a process per run with heap and work limits, failure kinds rather than raises) without adopting it, since Dune interprets its rewritten AST on every call and a derived source is compiled once and called on every change (visualize#643's prior-art review).
@@ -29,7 +29,7 @@ A derived source is **data**: a struct with no function in it, its function a na
 
 | Field | Value | Default |
 |---|---|---|
-| `id` | the source's name: a string, or an atom other than `nil`, `true` and `false` that Elixir input spells it with, held as its string (`Macaw.Layers.Names`) | required |
+| `id` | the source's name: a string, or an atom other than `nil`, `true` and `false` that Elixir input spells it with, held as its string (`Macaw.Base.Names`) | required |
 | `from` | its inputs, a non-empty list of `{name, window}` (§2) | required |
 | `schema` | its output's fields, a `%Macaw.Data.Schema{}` ([01 §1.2](01-sources.md#sources-schema)), or the map of descriptions `Schema.new/1` takes, built by it; either is used as built, never written to a form and read back | required |
 | `elixir` | the function as source text: one `fn` of one argument, its inputs, or two, its inputs and its context (§2.3), checked by the sandbox (§6.1) | one of `elixir` and `function` |

@@ -34,7 +34,7 @@ defmodule Macaw.Data.Derived.Engine do
   alias Macaw.Data.Derived.{Context, Output, Sandbox}
   alias Macaw.Data.Derived.Sandbox.Cache
   alias Macaw.Data.Derived.Sandbox.Names, as: Spelling
-  alias Macaw.Layers.Names
+  alias Macaw.Base.Names
 
   defstruct derived: %{},
             sources: [],

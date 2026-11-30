@@ -25,7 +25,7 @@ defmodule Macaw.Data.Source.Conformance.Words do
   def words({:description_invalid, faults}),
     do:
       "the description is not one Description.new/1 accepts as it stands: " <>
-        Fault.sentence(faults, root: "description")
+        Macaw.Base.Fault.sentence(faults, root: "description", words: &Fault.words/1)
 
   def words({:schema_invalid, errors}),
     do:
@@ -52,7 +52,7 @@ defmodule Macaw.Data.Source.Conformance.Words do
   def words({:probe, ask, faults}),
     do:
       "the probe #{inspect(ask)} is not a request the source's schema can answer " <>
-        "(#{Fault.sentence(faults, root: "request")}); the kit's requests: are the run's to fix"
+        "(#{Macaw.Base.Fault.sentence(faults, root: "request", words: &Fault.words/1)}); the kit's requests: are the run's to fix"
 
   def words({:fetch_error, probe, reason}),
     do: "#{probe(probe)} answered {:error, #{inspect(reason)}}"

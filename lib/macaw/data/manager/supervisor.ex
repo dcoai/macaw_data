@@ -37,7 +37,7 @@ defmodule Macaw.Data.Manager.Supervisor do
   ]
 
   @typedoc "What `start_link/1` answers for options it can't use."
-  @type fault :: Macaw.Layers.Fault.t()
+  @type fault :: Macaw.Base.Fault.t()
 
   @doc """
   Starts the supervisor: `{:ok, pid}`, or `{:error, faults}` with every fault of its
@@ -162,7 +162,7 @@ defmodule Macaw.Data.Manager.Supervisor do
           function(:told?, opts[:told?]) ++
           grace(Keyword.get(opts, :grace, 60_000))
 
-      case Macaw.Layers.Fault.sort(faults) do
+      case Macaw.Base.Fault.sort(faults) do
         [] -> {:ok, Keyword.merge(@defaults, opts)}
         faults -> {:error, faults}
       end
@@ -200,7 +200,7 @@ defmodule Macaw.Data.Manager.Supervisor do
 
   defp notify({module, _arg}, topic) when is_atom(module) do
     transport =
-      if Code.ensure_loaded?(module) and Macaw.Layers.Callback.exported?(module, :subscribe, 2),
+      if Code.ensure_loaded?(module) and Macaw.Base.Callback.exported?(module, :subscribe, 2),
         do: [],
         else: [{[:notify], {:type, :notify}}]
 
@@ -236,7 +236,7 @@ defmodule Macaw.Data.Manager.Supervisor do
   defp detector_module?(module) do
     is_atom(module) and Code.ensure_loaded?(module) and
       Enum.all?([init: 3, detect: 2, sees: 1], fn {fun, arity} ->
-        Macaw.Layers.Callback.exported?(module, fun, arity)
+        Macaw.Base.Callback.exported?(module, fun, arity)
       end)
   end
 end

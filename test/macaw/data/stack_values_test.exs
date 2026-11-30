@@ -94,7 +94,7 @@ defmodule Macaw.Data.StackValuesTest do
     test "a key of any term is a path that reads" do
       stack = stack([{1, 2}, :b]) |> Stack.value(fn _d, _key -> "x" end)
       assert {:error, faults} = Stack.generate(stack, [%{b: 1}])
-      assert Fault.sentence(faults) =~ "must read a number"
+      assert Macaw.Base.Fault.sentence(faults, words: &Fault.words/1) =~ "must read a number"
     end
 
     @tag verifies: "operations-stack-values"

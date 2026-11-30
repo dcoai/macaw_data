@@ -191,7 +191,7 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
         :ok
 
       {:error, [_ | _] = faults} ->
-        assert is_binary(Fault.sentence(faults))
+        assert is_binary(Macaw.Base.Fault.sentence(faults, words: &Fault.words/1))
         # No registered step answers what is no table and no keyed fault (macaw_data#351).
         refute Enum.any?(faults, &match?({[_, "op"], :not_a_table}, &1)), inspect(faults)
         error = assert_raise Error, fn -> Operations.apply!(registry, nodes, source) end
@@ -314,7 +314,7 @@ defmodule Macaw.Data.StepsExtremeValuesTest do
           :ok
 
         {:error, [_ | _] = faults} ->
-          assert is_binary(Fault.sentence(faults))
+          assert is_binary(Macaw.Base.Fault.sentence(faults, words: &Fault.words/1))
           refute Enum.any?(faults, &match?({[_, "op"], :not_a_table}, &1)), inspect(faults)
 
           error =

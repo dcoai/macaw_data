@@ -289,7 +289,7 @@ defmodule Macaw.Data.ManagersTest do
     {written, digest} = Macaw.Data.Test.Work.reductions(fn -> Manager.entry_digest(entry) end)
 
     {walked, {:ok, _digest}} =
-      Macaw.Data.Test.Work.reductions(fn -> Macaw.Layers.Document.digest(entry) end)
+      Macaw.Data.Test.Work.reductions(fn -> Macaw.Base.Encoding.digest(entry) end)
 
     assert {"metrics", ^digest, _reads, nil} = Manager.key("metrics", entry, request, true)
     assert written * 5 < walked, "written out #{written}, walked #{walked}"

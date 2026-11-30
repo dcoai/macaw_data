@@ -24,7 +24,7 @@ defmodule Macaw.Data.Schema do
   Every function that takes a name takes either spelling.
 
   A schema is identified by its `version`: the kernel's digest of its term, the normalized
-  fields (`Macaw.Layers.Document.digest/1`, spec/01 §1.10), the same on every node and
+  fields (`Macaw.Base.Encoding.digest/1`, spec/01 §1.10), the same on every node and
   under every release, and new with any change of content. A `Macaw.Data.Delivery` names
   the version its rows were produced under; `Macaw.Data.Schema.Cache` holds schemas by
   `{source, version}`. `compatibility/2` says when one schema's rows read as another's
@@ -899,10 +899,7 @@ defmodule Macaw.Data.Schema do
   defp words(:not_in_values),
     do: "is a state the field's values do not list: the values are every value there is"
 
-  # The kernel's own reasons, from the JSON document's gates (a limit, malformed JSON, a
-  # newer version), in the kernel's words (`Macaw.Layers.Fault`).
-  defp words(reason) do
-    ": " <> words = Macaw.Layers.Fault.format({[], reason}, root: "")
-    words
-  end
+  # Any other reason in the family's general words (`Macaw.Base.Fault.words/2`, a newer
+  # version or malformed JSON among them), else as its term.
+  defp words(reason), do: Macaw.Base.Fault.words(reason)
 end

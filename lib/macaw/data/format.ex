@@ -252,7 +252,8 @@ defmodule Macaw.Data.Format do
 
   """
   @spec format_error(term()) :: String.t()
-  def format_error(reason), do: words(reason) || Fault.sentence(reason)
+  def format_error(reason),
+    do: words(reason) || Macaw.Base.Fault.sentence(reason, words: &Fault.words/1)
 
   @doc false
   # This module's words for a reason, `nil` for one the library's vocabulary words.

@@ -11,8 +11,9 @@ defmodule Macaw.Data.Error do
       iex> {error.reason, Exception.message(error)}
       {[{[:temp], {:length, 3}}], "not a table: temp: must hold 3 values, as the first column does"}
 
-  `exception/1` takes `reason:` and words it with `Macaw.Data.Fault.sentence/2`, passing
-  `root:` and `words:` along. `what:` names what the input is not, and starts the message.
+  `exception/1` takes `reason:` and words it with `Macaw.Base.Fault.sentence/2` in the
+  library's words (`Macaw.Data.Fault.words/1`), passing `root:` along, and `words:`, a
+  module's own, tried first. `what:` names what the input is not, and starts the message.
   A twin whose module already words its reasons gives the message whole, as `message:`.
   """
 
@@ -28,13 +29,20 @@ defmodule Macaw.Data.Error do
       case Keyword.get(opts, :message) do
         nil ->
           lead(opts[:what]) <>
-            Macaw.Data.Fault.sentence(reason, Keyword.take(opts, [:root, :words]))
+            Macaw.Base.Fault.sentence(reason, sentence_options(opts))
 
         message ->
           message
       end
 
     %__MODULE__{reason: reason, message: message}
+  end
+
+  # The caller's `root:`, and its `words:` before the library's.
+  defp sentence_options(opts) do
+    opts
+    |> Keyword.take([:root])
+    |> Keyword.put(:words, List.wrap(opts[:words]) ++ [&Macaw.Data.Fault.words/1])
   end
 
   defp lead(nil), do: ""

@@ -78,7 +78,7 @@ defmodule Macaw.Data.PushOptionsTest do
         assert Push.new(:ticks, make_ref(), opts) == {:error, faults}
         error = assert_raise Error, fn -> Push.new!(:ticks, make_ref(), opts) end
         assert error.reason == faults
-        assert Fault.sentence(faults) =~ "must be a"
+        assert Macaw.Base.Fault.sentence(faults, words: &Fault.words/1) =~ "must be a"
       end
     end
 
