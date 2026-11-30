@@ -37,16 +37,6 @@
     reason: "capture/2's twin: raises the faults capture/2 answers, as Macaw.Data.Error"
   },
   %{
-    at: {Macaw.Data.Source.Static, :from_map!, 2},
-    class: :bang,
-    reason: "from_map/2's twin: raises the faults from_map/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Source.Static, :from_json!, 2},
-    class: :bang,
-    reason: "from_json/2's twin: raises the faults from_json/2 answers, as Macaw.Data.Error"
-  },
-  %{
     at: {Macaw.Data.Source.Static, :new!, 2},
     class: :bang,
     reason: "new/2's twin: raises the faults new/2 answers, as Macaw.Data.Error"
@@ -75,21 +65,6 @@
     at: {Macaw.Data.Format.Locale, :new!, 1},
     class: :bang,
     reason: "new/1's twin: raises the faults new/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Derived, :from_map!, 2},
-    class: :bang,
-    reason: "from_map/2's twin: raises the faults from_map/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Schema, :from_map!, 1},
-    class: :bang,
-    reason: "from_map/1's twin: raises the faults from_map/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Schema, :from_json!, 2},
-    class: :bang,
-    reason: "from_json/2's twin: raises the faults from_json/2 answers, as Macaw.Data.Error"
   },
   %{
     at: {Macaw.Data.Table, :from!, 2},

@@ -33,7 +33,7 @@ defmodule Macaw.Data.Derived do
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
   alias Macaw.Data.{Delivery, Schema, Table, Window}
-  alias Macaw.Data.Derived.{Form, Last, Sandbox}
+  alias Macaw.Data.Derived.{Last, Sandbox}
   alias Macaw.Data.Derived.Sandbox.Names, as: Spelling
   alias Macaw.Data.Source.{Description, Finish, Order, Request}
   alias Macaw.Layers.Names
@@ -89,7 +89,8 @@ defmodule Macaw.Data.Derived do
   A derived source of its value, a keyword list or a map of its fields as terms, checked
   alone (spec/02 §1.1): `{:ok, derived}`, or `{:error, errors}` with every fault by path.
   Its keys are atoms, and a string key is none of them: a map form is refused key by key
-  as `:unknown_key`, since it is read by `from_map/2`, never guessed at here.
+  as `:unknown_key`, never guessed at here, since reading one is macaw's
+  (`Macaw.Definition.Derived`).
   """
   @spec new(map() | keyword()) :: {:ok, t()} | {:error, [error(), ...]}
   def new(source) when is_list(source) do
@@ -1137,60 +1138,8 @@ defmodule Macaw.Data.Derived do
     cycles
   end
 
-  # -- forms (spec/02 §1.5) ----------------------------------------------------------------
-
-  @doc """
-  The source's map form (spec/02 §1.5), JSON-ready, written by `macaw_layers`' JSON adapter
-  (`Macaw.Layers.Form`) under the kernel's tags and the source's own, its schema by
-  `Macaw.Data.Schema.to_map/1`: `{:ok, map}`, or every value without a form, by path (a
-  window's time not in `Etc/UTC` is `{:type, :term}`). `from_map(map) == {:ok, derived}`.
-  """
-  @spec to_map(t()) :: {:ok, map()} | {:error, [error(), ...]}
-  def to_map(%__MODULE__{} = source), do: Form.to_map(source)
-
-  @doc "The source's JSON form: `to_map/1`, stamped `\"$version\"` and encoded."
-  @spec to_json(t()) :: {:ok, String.t()} | {:error, [error(), ...]}
-  def to_json(%__MODULE__{} = source), do: Form.to_json(source)
-
-  @doc """
-  The derived source a map form holds: through `macaw_layers`' gates
-  (`Macaw.Layers.Form.gates/3`: the depth and item limits, the version), read by its tag
-  table and keys, making no atom, its schema by `Macaw.Data.Schema.from_map/1`, then
-  judged by `new/1`. `limits:` tightens the limits. A derived source holds no URL: one the
-  document holds (a `$url` at a window's bound) is `{path, {:url, reason}}`, under the
-  kernel's closed policy (`Macaw.Layers.Url.Policy.new!([])`).
-  """
-  @spec from_map(map(), keyword()) :: {:ok, t()} | {:error, [error(), ...]}
-  def from_map(map, opts \\ []) when is_map(map), do: read(map, opts)
-
-  @doc "As `from_map/2`, raising `Macaw.Data.Error` naming every fault."
-  @spec from_map!(map(), keyword()) :: t()
-  def from_map!(map, opts \\ []) do
-    case from_map(map, opts) do
-      {:ok, source} ->
-        source
-
-      {:error, errors} ->
-        raise Macaw.Data.Error,
-          reason: errors,
-          message:
-            "not a derived source:\n" <>
-              Enum.map_join(errors, "\n", &("  " <> format_error(&1)))
-    end
-  end
-
-  @doc """
-  The derived source a JSON document holds: as `from_map/2`, its bytes and nesting held to
-  the limits before it is decoded.
-  """
-  @spec from_json(binary(), keyword()) :: {:ok, t()} | {:error, [error(), ...]}
-  def from_json(json, opts \\ []) when is_binary(json), do: read(json, opts)
-
-  defp read(input, opts) do
-    with {:ok, value} <- Form.read(input, opts),
-         {:ok, source} <- new(value),
-         do: Form.no_url(source)
-  end
+  # A derived source's map and JSON forms are macaw's (`Macaw.Definition.Derived`, macaw
+  # spec/15 §2, #449, #454): macaw_data takes and gives the source as the term it is.
 
   # -- words -------------------------------------------------------------------------------
 

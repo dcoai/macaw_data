@@ -28,11 +28,11 @@ defmodule Macaw.Data.Schema do
   under every release, and new with any change of content. A `Macaw.Data.Delivery` names
   the version its rows were produced under; `Macaw.Data.Schema.Cache` holds schemas by
   `{source, version}`. `compatibility/2` says when one schema's rows read as another's
-  (spec/01 §1.9). `to_json/1` and `from_json/2` are its public JSON form, an adapter at the
-  edge that the version never goes through (spec/01 §1.11).
+  (spec/01 §1.9). Its map and JSON forms are macaw's (`Macaw.Definition.Schema`, spec/01
+  §1.11), an adapter at the edge that the version never goes through.
 
   Ported from visualize's `Visualize.Data.Schema`, with the `:point` and `:term` types, the
-  window field, the kernel's digest and a public JSON form, and without its data colors.
+  window field and the kernel's digest, and without its data colors.
 
   ## Examples
 
@@ -55,7 +55,6 @@ defmodule Macaw.Data.Schema do
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
   alias Macaw.Data.{Quantity, Table, Unit}
-  alias Macaw.Data.Schema.Form
 
   @enforce_keys [:fields, :version]
   # `identity` is derived by `new/1`: the identity fields in order, read once per schema
@@ -807,75 +806,12 @@ defmodule Macaw.Data.Schema do
   # -- the version (spec/01 §1.10) -------------------------------------------------------
 
   # The kernel's digest of the schema's term, its normalized fields; never of a
-  # representation of it, so the JSON form (`Macaw.Data.Schema.Form`) is not on the way.
+  # representation of it, so a JSON form (macaw's) is never on the way.
   defp hash(fields), do: Macaw.Data.Table.Digest.term(%{"fields" => fields})
 
-  # -- the JSON form (spec/01 §1.11): an adapter at the edge, `Macaw.Data.Schema.Form` --
-
-  @doc """
-  The schema's map form (spec/01 §1.11): the JSON-ready list of `[name, description]`
-  pairs, sorted by name, every name, state and role written by its spelling, every word
-  of the vocabulary (`type`, `quantity`, `polarity`, `metric_kind`) as its string.
-  """
-  @spec to_map(t()) :: [[term()]]
-  defdelegate to_map(schema), to: Form
-
-  @doc """
-  The schema's JSON document (spec/01 §1.11): an object stamped with the form's version,
-  `{"$version": 1, "fields": pairs}`, `fields` being `to_map/1`, encoded. The map form
-  stays the bare pairs, for a document that embeds a schema and versions it.
-  """
-  @spec to_json(t()) :: String.t()
-  defdelegate to_json(schema), to: Form
-
-  @doc """
-  The schema a map form holds (spec/01 §1.11): `new/1` of what it reads. Each word is read
-  through its own closed vocabulary, and every name, state and role is a string, so no atom
-  is made. A key no description or value entry has stays its string, for `new/1` to refuse
-  by name. A struct as a description or a value entry stays too, for `new/1` to refuse at its path.
-  """
-  @spec from_map(term()) :: {:ok, t()} | {:error, [error(), ...]}
-  def from_map(pairs), do: Form.from_map(pairs)
-
-  @doc "As `from_map/1`, raising `Macaw.Data.Error` naming every fault."
-  @spec from_map!(term()) :: t()
-  def from_map!(pairs) do
-    case from_map(pairs) do
-      {:ok, schema} ->
-        schema
-
-      {:error, errors} ->
-        raise Macaw.Data.Error,
-          reason: errors,
-          message: "not a schema:\n" <> Enum.map_join(errors, "\n", &("  " <> format_error(&1)))
-    end
-  end
-
-  @doc """
-  The schema a JSON document holds: read through the kernel's gates
-  (`Macaw.Layers.Form.gates/3`: the bytes, the scan's depth and items before any value is
-  built, the decode, a newer `"$version"` refused by name, the migration, the recount),
-  `limits:` tightening them, then its `"fields"` read by `from_map/1`. The document holds
-  `"$version"` and `"fields"` only. A legacy document, the bare pairs `to_json/1` wrote
-  before the version line, has a list for its root: once its bytes and nesting pass the
-  gates, it is lifted to version 1, the version whose content it is, and read from there.
-  """
-  @spec from_json(binary(), keyword()) :: {:ok, t()} | {:error, [error(), ...]}
-  def from_json(json, opts \\ []), do: Form.from_json(json, opts)
-
-  @doc "As `from_json/2`, raising `Macaw.Data.Error` naming every fault."
-  @spec from_json!(binary(), keyword()) :: t()
-  def from_json!(json, opts \\ []) do
-    case from_json(json, opts) do
-      {:ok, schema} ->
-        schema
-
-      {:error, errors} ->
-        raise Macaw.Data.Error,
-          reason: errors,
-          message: "not a schema:\n" <> Enum.map_join(errors, "\n", &("  " <> format_error(&1)))
-    end
-  end
+  # A schema's map and JSON forms are macaw's (`Macaw.Definition.Schema`, macaw spec/15 §1,
+  # #449, #454): JSON is converted only at the edge, and macaw_data takes and gives the
+  # schema as the term it is.
 
   # -- formatting -----------------------------------------------------------------------
 

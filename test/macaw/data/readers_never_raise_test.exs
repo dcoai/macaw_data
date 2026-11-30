@@ -49,20 +49,6 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
     ])
   end
 
-  # A map form's value: the terms a decoded document holds. A struct, a tuple or a
-  # reference in a map form raises inside macaw_layers' `Form.from_map/3` today, the
-  # kernel's to refuse as a fault (dco-tek/macaw/macaw_layers#37).
-  defp document_value do
-    doc_leaf =
-      one_of([integer(), float(), boolean(), constant(nil), string(:printable, max_length: 6)])
-
-    one_of([
-      doc_leaf,
-      list_of(doc_leaf, max_length: 3),
-      map_of(string(:alphanumeric, max_length: 4), doc_leaf, max_length: 2)
-    ])
-  end
-
   # Structs of every kind a map test passes: one that enumerates, one that enumerates as
   # pairs, one with fields that read as a description's keys, and plain values.
   defp structs do
@@ -287,7 +273,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   end
 
   @tag verifies: "data-errors-readers"
-  property "Schema.new/1, from_map/1 and from_json/2 answer any document as a schema or faults" do
+  property "Schema.new/1 answers any description as a schema or faults" do
     keys = Schema.attributes()
 
     check all(
@@ -300,32 +286,11 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
                 ]),
                 max_length: 3
               ),
-            pairs <-
-              list_of(one_of([tuple({leaf(), value()}), list_of(value(), max_length: 2), leaf()]),
-                max_length: 3
-              ),
-            json <-
-              one_of([
-                string(:printable, max_length: 20),
-                member_of([
-                  ~s({"$version": 1, "fields": []}),
-                  ~s({"fields": {"a": 1}}),
-                  ~s([["a", {"type": 3}]]),
-                  "[1, {",
-                  "null"
-                ])
-              ]),
             named <- string(:alphanumeric, min_length: 1, max_length: 4),
             struct <- member_of(structs())
           ) do
-      # On every run, not when a pair happens to be a binary name then a struct (#182).
-      assert Schema.from_map([[named, struct]]) ==
-               {:error, [{[named], {:type, :description}}]}
-
-      assert {:error, [_ | _] = in_values} =
-               Schema.from_map([[named, %{"type" => "category", "values" => [struct]}]])
-
-      assert {[named, :values], {:type, :values}} in in_values
+      # On every run, not when a description happens to be a struct (#182).
+      assert Schema.new(%{named => struct}) == {:error, [{[named], {:type, :description}}]}
 
       # A struct at every key, beside the keys whose cross-checks read another (#236): the
       # generated descriptions draw a struct at :status about once in 40, and order: or
@@ -336,16 +301,9 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
         answers(fn -> Schema.new(%{named => description}) end, fn ->
           Schema.new!(%{named => description})
         end)
-
-        answers(fn -> Schema.from_map([[named, description]]) end, fn ->
-          Schema.from_map!([[named, description]])
-        end)
       end
 
       answers(fn -> Schema.new(fields) end, fn -> Schema.new!(fields) end)
-
-      answers(fn -> Schema.from_map(pairs) end, fn -> Schema.from_map!(pairs) end)
-      answers(fn -> Schema.from_json(json) end, fn -> Schema.from_json!(json) end)
     end
   end
 
@@ -449,21 +407,13 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
     do: Enum.filter(Map.keys(given), &(&1 in [:window, :box, :region, :latest, :order]))
 
   @tag verifies: "data-errors-readers"
-  property "Derived.new/1 and from_map/2 answer any source as a derived source or faults" do
+  property "Derived.new/1 answers any source as a derived source or faults" do
     keys = [:id, :from, :schema, :elixir, :function, :per, :input]
 
     check all(
-            source <- one_of([pairs(keys), Gen.map_of(member_of(keys), value(), max_length: 4)]),
-            document <-
-              Gen.map_of(
-                member_of(["$version", "id", "from", "schema", "elixir", "per", "input", "x"]),
-                document_value(),
-                max_length: 4
-              )
+            source <- one_of([pairs(keys), Gen.map_of(member_of(keys), value(), max_length: 4)])
           ) do
       answers(fn -> Derived.new(source) end, fn -> Derived.new!(source) end)
-
-      answers(fn -> Derived.from_map(document) end, fn -> Derived.from_map!(document) end)
     end
   end
 
@@ -620,7 +570,7 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
                 value()
               ]),
             opts <- options(keys),
-            given <- member_of([schema, Schema.to_map(schema), schema.fields, nil])
+            given <- member_of([schema, schema.fields, nil])
           ) do
       opts = if is_list(opts) and given != nil, do: [{:schema, given} | opts], else: opts
 
@@ -692,75 +642,6 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
                    Request.new!(now: ~U[2026-01-01 00:00:00Z])
                  )
       end
-    end
-  end
-
-  @tag verifies: "data-errors-readers"
-  property "Source.Static.from_map/2 and from_json/2 answer any document as a source or faults" do
-    alias Macaw.Data.Source.{Signal, Static}
-
-    {:ok, rows} = Static.to_map(Static.new!([%{"t" => 1, "v" => 2.5}, %{"t" => 2, "v" => nil}]))
-
-    signal = Signal.new!(:sine, [:t, :v], tick: 20)
-    {:ok, description} = Macaw.Data.Source.describe(signal, nil)
-
-    {:ok, delivery} =
-      Macaw.Data.Source.fetch(signal, description, Request.new!(now: ~U[2026-01-01 00:00:00Z]))
-
-    {:ok, captured} = Static.to_map(Static.capture!(delivery, description))
-
-    paths = [
-      ["captured"],
-      ["delivery"],
-      ["delivery", "columns"],
-      ["delivery", "served"],
-      ["delivery", "served", "window"],
-      ["delivery", "served", "reduced_with"],
-      ["delivery", "served", "resolution"],
-      ["delivery", "origin"],
-      ["delivery", "schema"],
-      ["description"],
-      ["description", "schema"],
-      ["description", "params"],
-      ["description", "supports"],
-      ["description", "chunk_span"]
-    ]
-
-    tagged =
-      map(
-        tuple(
-          {member_of(~w($time $naive $date $duration $point $rgb $color $nope $$x)),
-           document_value()}
-        ),
-        fn {tag, payload} -> %{tag => payload} end
-      )
-
-    check all(
-            base <- member_of([rows, captured]),
-            path <- member_of(paths),
-            replacement <- one_of([document_value(), tagged, list_of(tagged, max_length: 2)]),
-            extra <-
-              Gen.map_of(string(:alphanumeric, max_length: 3), document_value(), max_length: 2),
-            json <-
-              one_of([
-                string(:printable, max_length: 20),
-                member_of([
-                  ~s({"$version": 1}),
-                  ~s({"$version": 2, "captured": true}),
-                  "[1, {",
-                  "null"
-                ])
-              ])
-          ) do
-      map = put_in(base, path, replacement)
-      answers(fn -> Static.from_map(map) end, fn -> Static.from_map!(map) end)
-
-      merged = Map.merge(base, extra)
-      answers(fn -> Static.from_map(merged) end, fn -> Static.from_map!(merged) end)
-
-      written = JSON.encode!(map)
-      answers(fn -> Static.from_json(written) end, fn -> Static.from_json!(written) end)
-      answers(fn -> Static.from_json(json) end, fn -> Static.from_json!(json) end)
     end
   end
 
@@ -1003,7 +884,8 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   @tag verifies: "data-errors-readers"
   test "every reader spec/00 §5 names exports its ! twin at its arity" do
     readers = named_readers()
-    assert length(readers) == 37
+    # 37 until the five definition readers moved to macaw (#454).
+    assert length(readers) == 32
 
     for {module, name, arity} <- readers do
       assert Code.ensure_loaded?(module), inspect(module)
@@ -1015,18 +897,10 @@ defmodule Macaw.Data.ReadersNeverRaiseTest do
   end
 
   @tag verifies: "data-errors-readers"
-  test "the four twins added raise the faults their readers answer" do
-    bad = [[1 | 2]]
-
-    assert_twin(Schema.from_map(bad), fn -> Schema.from_map!(bad) end)
-    assert_twin(Schema.from_json("[1, {"), fn -> Schema.from_json!("[1, {") end)
+  test "Table.from/2's twin raises the faults its reader answers" do
+    # The schema's and the derived source's form readers, and their twins, are macaw's
+    # now (macaw spec/15, #454).
     assert_twin(Table.from(:nope), fn -> Table.from!(:nope) end)
-    assert_twin(Derived.from_map(%{"id" => 3}), fn -> Derived.from_map!(%{"id" => 3}) end)
-
-    assert %Schema{} = Schema.from_map!([["a", %{"type" => "number"}]])
-
-    assert %Schema{} =
-             Schema.from_json!(~s({"$version": 1, "fields": [["a", {"type": "number"}]]}))
 
     assert %Table{} = Table.from!([%{"a" => 1}])
     assert %Table{} = table = Table.from!(%{"a" => [1, 2]}, types: %{"a" => :number})

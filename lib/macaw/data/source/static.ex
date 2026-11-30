@@ -5,8 +5,8 @@ defmodule Macaw.Data.Source.Static do
 
   `new/2` takes rows in any shape a delivery takes (`Macaw.Data.Delivery.new/2`): row
   maps, tuples with `names:`, a map or keyword list of columns, an `Nx.Tensor` with
-  `names:`, or a `Macaw.Data.Table`. Its schema is `schema:` (a `Macaw.Data.Schema`, its
-  map form, or the fields `Macaw.Data.Schema.new/1` takes), else one inferred from the
+  `names:`, or a `Macaw.Data.Table`. Its schema is `schema:` (a `Macaw.Data.Schema` or the
+  fields `Macaw.Data.Schema.new/1` takes), else one inferred from the
   rows by `Macaw.Data.Table.column_types/1`, and its description takes `params:`,
   `viewer_independent:`, `lateness:`, `idle_after:` and `chunk_span:` as
   `Macaw.Data.Source.Description.new/1` judges them.
@@ -23,8 +23,9 @@ defmodule Macaw.Data.Source.Static do
 
   `capture/2` makes one of a source's answer instead: fetched again it answers that same
   delivery, every served fact included, so a reader draws the state the answer was taken
-  with. `to_map/1` and `to_json/1` write either as data, and `from_map/2` and
-  `from_json/2` read it back.
+  with. Its map and JSON forms, which carry either as data, are macaw's
+  (`Macaw.Definition.Static`, spec/01 §10.4); `assemble/3` and `judge/2` are the parts
+  they build it from.
 
   ## Examples
 
@@ -46,7 +47,6 @@ defmodule Macaw.Data.Source.Static do
 
   alias Macaw.Data.{Delivery, Fault, Schema, Table}
   alias Macaw.Data.Source.{Description, Request}
-  alias Macaw.Data.Source.Static.Form
 
   @defaults [
     schema: nil,
@@ -77,9 +77,8 @@ defmodule Macaw.Data.Source.Static do
   @doc """
   A static source of `rows`: `{:ok, source}`, or every fault at once (spec/00 §5).
 
-  Options: `schema:` (a `Macaw.Data.Schema`, its map form, `Schema.to_map/1`'s pairs, or
-  the fields `Schema.new/1` takes), `names:` (tuple rows' or a tensor's column names, in
-  order), and the description's `params:`, `viewer_independent:` (`true`), `lateness:`,
+  Options: `schema:` (a `Macaw.Data.Schema`, or the fields `Schema.new/1` takes), `names:`
+  (tuple rows' or a tensor's column names, in order), and the description's `params:`, `viewer_independent:` (`true`), `lateness:`,
   `idle_after:` and `chunk_span:`.
 
   **Without `schema:`** the schema is inferred: each column of the type
@@ -284,10 +283,10 @@ defmodule Macaw.Data.Source.Static do
   defp faults({:ok, _value}), do: []
   defp faults({:error, faults}), do: faults
 
-  # The schema given: a schema as it is, its map form's pairs, or the fields `new/1` takes.
+  # The schema given: a schema as it is, or the fields `new/1` takes. Its map form is
+  # macaw's to read (`Macaw.Definition.Schema`, #454).
   defp schema(nil), do: {:ok, nil}
   defp schema(%Schema{} = schema), do: {:ok, schema}
-  defp schema(pairs) when is_list(pairs), do: under(:schema, Schema.from_map(pairs))
 
   defp schema(fields) when is_map(fields) and not is_struct(fields),
     do: under(:schema, Schema.new(fields))
@@ -451,71 +450,9 @@ defmodule Macaw.Data.Source.Static do
   def fetch(%__MODULE__{delivery: delivery}, %Request{params: params}),
     do: {:ok, %{delivery | served: %{delivery.served | params: params}}}
 
-  # -- forms --------------------------------------------------------------------------------
-
-  @doc """
-  The source's map form, JSON-ready (spec/01 §10.4): `{:ok, map}`, or every value without a
-  form, by path. It holds `"delivery"`, the stored answer: its rows as the columns they pack
-  into under the schema's types (`[name, type, values]` each, in the table's order), its
-  served facts, its origin and its schema's version; `"description"`, its schema in
-  `Macaw.Data.Schema.to_map/1`'s form beside its other facts; and `"captured"`.
-
-  Values are written as JSON holds them, and what it can't by a tag: a `DateTime` in
-  `Etc/UTC` `{"$time": iso}` (the kernel's), a `NaiveDateTime` `{"$naive": iso}`, a `Date`
-  `{"$date": iso}`, a `Duration` `{"$duration": iso}`, a point `{"$point": [x, y]}`. An atom is written as its string,
-  so a name or a category reads back as its string, as a packed table reads it; a key that
-  starts with `$` is written with a second. A value with none of these forms (a time in
-  another zone, a tuple, a function, a string that is not UTF-8) is `{path, {:type, :term}}`.
-  """
-  @spec to_map(t()) :: {:ok, map()} | {:error, [fault(), ...]}
-  def to_map(%__MODULE__{} = static), do: Form.to_map(static)
-
-  @doc "The source's JSON form: `to_map/1`, stamped `\"$version\"` and encoded."
-  @spec to_json(t()) :: {:ok, String.t()} | {:error, [fault(), ...]}
-  def to_json(%__MODULE__{} = static), do: Form.to_json(static)
-
-  @doc """
-  The static source a map form holds: through `macaw_layers`' gates
-  (`Macaw.Layers.Form.gates/3`: the depth and item limits, the version), `limits:`
-  tightening or raising them, then read making no atom (each word through its closed
-  vocabulary) and judged as `capture/2` judges an answer: the rows packed as a
-  `Macaw.Data.Table` of the written types, the delivery by `Delivery.new/2`, the description
-  by `Description.new/1`, its schema by `Macaw.Data.Schema.from_map/1`. `{:ok, source}`, or
-  every fault: a key the form does not have is `{[key], :unknown_key}`, a missing one
-  `{[key], :required}`, a tag it does not read `{path, {:unknown_tag, tag}}`, a value of
-  the wrong shape `{path, {:type, type}}`, and a description supporting anything
-  `{[:description, :supports], :static}`.
-
-  `from_map(to_map(source))` is a source whose `to_map/1` is the same map, which fetched
-  answers the same rows, packed, and the same served facts in the form's terms.
-  """
-  @spec from_map(term(), keyword()) :: {:ok, t()} | {:error, [fault(), ...]}
-  def from_map(map, opts \\ []), do: Form.read(map, opts)
-
-  @doc "As `from_map/2`, raising `Macaw.Data.Error` naming every fault."
-  @spec from_map!(term(), keyword()) :: t()
-  def from_map!(map, opts \\ []) do
-    case from_map(map, opts) do
-      {:ok, static} -> static
-      {:error, faults} -> raise Macaw.Data.Error, reason: faults, message: message(faults)
-    end
-  end
-
-  @doc """
-  The static source a JSON document holds: as `from_map/2`, its bytes and nesting held to
-  the limits before it is decoded.
-  """
-  @spec from_json(term(), keyword()) :: {:ok, t()} | {:error, [fault(), ...]}
-  def from_json(json, opts \\ []), do: Form.read(json, opts)
-
-  @doc "As `from_json/2`, raising `Macaw.Data.Error` naming every fault."
-  @spec from_json!(term(), keyword()) :: t()
-  def from_json!(json, opts \\ []) do
-    case from_json(json, opts) do
-      {:ok, static} -> static
-      {:error, faults} -> raise Macaw.Data.Error, reason: faults, message: message(faults)
-    end
-  end
+  # A static source's map and JSON forms are macaw's (`Macaw.Definition.Static`, macaw
+  # spec/15 §3, #449, #454): a captured source travels in a bundle macaw writes, built
+  # from `assemble/3` and `judge/2`.
 
   # -- words --------------------------------------------------------------------------------
 
@@ -537,7 +474,6 @@ defmodule Macaw.Data.Source.Static do
   def words(:no_identity), do: "is an identity field, and some row has no value for it"
   def words(:increment), do: "holds a pushed increment's changes; a captured answer is a snapshot"
   def words(:static), do: "must be empty: a static source honors nothing, finishing does"
-  def words({:unknown_tag, tag}), do: "is a tag #{inspect(tag)} the form does not read"
 
   def words({:version, named, described}),
     do: "names schema version #{inspect(named)}, and the description's is #{inspect(described)}"

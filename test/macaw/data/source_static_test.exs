@@ -48,7 +48,7 @@ defmodule Macaw.Data.SourceStaticTest do
     source:
       Macaw.Data.Source.Static.new!(
         Macaw.Data.Table.new!([{"t", :number, [1, 2, 3, 4]}, {"v", :number, [4, 3, nil, 1]}]),
-        schema: [["t", %{"type" => "number", "window" => true}], ["v", %{"type" => "number"}]]
+        schema: %{"t" => %{type: :number, window: true}, "v" => %{type: :number}}
       ),
     requests: [[], [window: [2, nil]]]
 
@@ -74,7 +74,7 @@ defmodule Macaw.Data.SourceStaticTest do
           {table, []},
           {tuples, [names: [:t, :v]]}
         ],
-        given <- [schema, Schema.to_map(schema), schema.fields] do
+        given <- [schema, schema.fields] do
       static = Static.new!(rows, [schema: given] ++ opts)
       assert static.description.schema == schema
       assert {:ok, %Delivery{rows: ^rows} = delivery} = fetched(static)

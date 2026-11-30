@@ -188,30 +188,6 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   end
 
   @tag verifies: "data-errors-readers"
-  test "Schema.from_map/1: its pairs, a pair, values, status, an entry" do
-    {:ok, map} =
-      Schema.new!(%{
-        "state" => %{
-          type: :category,
-          order: ["ok", "bad"],
-          status: %{"ok" => :good, "bad" => :bad},
-          values: [
-            %{value: "ok", name: "OK"},
-            %{value: "bad", name: "Bad"}
-          ]
-        },
-        "n" => %{type: :number, bounds: [0, 1]}
-      })
-      |> then(&{:ok, Schema.to_map(&1)})
-
-    assert length(improper(map)) >= 8
-
-    assert raised(improper(map), fn pairs ->
-             answers(fn -> Schema.from_map(pairs) end, fn -> Schema.from_map!(pairs) end)
-           end) == []
-  end
-
-  @tag verifies: "data-errors-readers"
   test "Description.new/1: its fields, supports, a parameter's values" do
     input = [
       schema: schema(),
@@ -251,28 +227,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
 
   @tag verifies: "data-errors-readers"
   test "the calls #184 and #169 name answer the fault their position has" do
-    bad = {:type, :schema}
-    assert Schema.from_map([["a", %{}] | :b]) == {:error, [{[], bad}]}
-
-    assert Schema.from_map([["a", %{"type" => "category", "values" => [1 | 2]}]]) ==
-             {:error, [{["a", :values], {:type, :values}}]}
-
-    assert {:error, [{["a", :status], _reason}]} =
-             Schema.from_map([["a", %{"type" => "category", "status" => [["x", "y"] | 2]}]])
-
-    assert {:error, faults} =
-             Schema.from_map([
-               [
-                 "a",
-                 %{
-                   "type" => "category",
-                   "values" => [%{"value" => "x", "color" => %{"$alpha" => [1 | 2]}}]
-                 }
-               ]
-             ])
-
-    assert is_binary(Macaw.Data.Fault.sentence(faults))
-
+    # A schema's map form is macaw's to read now (macaw spec/15 §4, #454).
     assert Schema.new(%{a: %{type: :category, values: [1 | 2]}}) ==
              {:error, [{[:a, :values], {:type, :values}}]}
 
@@ -320,10 +275,6 @@ defmodule Macaw.Data.ReadersImproperListsTest do
              answers(fn -> Derived.new(fields) end, fn -> Derived.new!(fields) end)
            end) == []
   end
-
-  # `Derived.from_map/2` is not walked: an improper list in a map form, like a struct,
-  # raises inside `Macaw.Layers.Form.gates/3` today, the kernel's to refuse
-  # (dco-tek/macaw/macaw_layers#37). A decoded document can't hold one.
 
   @tag verifies: "data-errors-readers"
   test "Format.parse/2, parse_time/2 and Format.Locale.new/1: their options, fields and names" do
@@ -378,8 +329,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
     alias Macaw.Data.Source.Static
 
     inputs = [
-      {[%{"t" => 1, "v" => [1, 2]}],
-       [schema: Schema.to_map(Schema.new!(%{"t" => %{type: :number}, "v" => %{type: :text}}))]},
+      {[%{"t" => 1, "v" => [1, 2]}], [schema: %{"t" => %{type: :number}, "v" => %{type: :text}}]},
       {[{1, 2}], [names: ["t", "v"], params: %{"p" => %{type: :category, values: ["a", "b"]}}]},
       {%{"t" => [1, 2]}, [schema: %{"t" => %{type: :category, values: ["x", "y"]}}]}
     ]
@@ -392,7 +342,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   end
 
   @tag verifies: "data-errors-readers"
-  test "Source.Static.capture/2, from_map/2 and from_json/2: a delivery's, a description's and a form's lists" do
+  test "Source.Static.capture/2: a delivery's and a description's lists" do
     alias Macaw.Data.Source.Static
 
     schema = Schema.new!(%{"t" => %{type: :number, window: true}, "v" => %{type: :number}})
@@ -423,20 +373,6 @@ defmodule Macaw.Data.ReadersImproperListsTest do
     assert raised(inputs, fn {delivery, description} ->
              answers(fn -> Static.capture(delivery, description) end, fn ->
                Static.capture!(delivery, description)
-             end)
-           end) == []
-
-    {:ok, form} = Static.to_map(Static.capture!(delivery, description))
-
-    assert raised(improper(form), fn form ->
-             answers(fn -> Static.from_map(form) end, fn -> Static.from_map!(form) end)
-           end) == []
-
-    assert raised(improper(limits: [items: 10]), fn opts ->
-             json = JSON.encode!(form)
-
-             answers(fn -> Static.from_json(json, opts) end, fn ->
-               Static.from_json!(json, opts)
              end)
            end) == []
   end
