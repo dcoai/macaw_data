@@ -1718,6 +1718,27 @@ for generated reads laid as several chunks, no chunk's column binary references 
 for generated holdings of number, text and category fields with missing values and windows, distinct/3 equals the distinct values of a direct fetch of the window; a window not held names its slots; an unknown field is its fault; over a dictionary column of 50,000 rows it allocates fewer words than the rows
 ```
 
+### 6.5 The clock {#sources-running-clock}
+
+**The runtime reads the clock in one place** (§6.2): a page once per pulse, its instant the surface's now, every request's `now`, every cell's context `now` and every event's `time`; a source manager (§6.4) once for the reads of a burst, their `now`, since it serves every page of the host. No source, component, cell or turn reads a clock. The clock moved here from macaw_live with the managers that read it (dco-tek/macaw/macaw#478 decision 6a, #450, #460).
+
+`Macaw.Data.Clock` is a behavior over an argument, so a test's clock holds its state without a global. A clock is given as `{module, arg}`:
+
+```elixir
+@callback now(arg) :: DateTime.t()                     # UTC
+@callback monotonic_ms(arg) :: integer()               # for debounces, ticks, backoffs, timeouts
+@callback send_after(arg, pid(), term(), non_neg_integer()) :: reference()
+@callback cancel(arg, reference()) :: :ok
+```
+
+- `Macaw.Data.Clock.clock?/1` says whether a value is a clock: `{module, arg}` of a loaded module exporting the four callbacks. A `clock:` option that isn't one is `{[:clock], {:type, :clock}}`.
+- **`Macaw.Data.Clock.System`** is the system's (`DateTime.utc_now/0`, `System.monotonic_time(:millisecond)`, `Process.send_after/3`), the default, `{Macaw.Data.Clock.System, nil}`.
+- **`Macaw.Data.Clock.Manual`**, shipped in `lib/` as test code the rules allowlist names: `start_link(at: datetime)`; `advance(clock, ms)` moves the wall and monotonic time and fires every timer due by then, in due order (two due at once in the order they were armed), each sent before it answers; `set(clock, datetime)` moves the wall time alone; `pending/1` the armed timers; `reads/1` how often the wall time was read, so a test shows a pulse reads it once. Every call waits for the clock with no timeout of its own. A test drives every debounce, tick, backoff and timeout with it and never sleeps ([macaw 00 §4.4](https://github.com/dcoai/macaw/blob/main/spec/00-overview.md#core-tests-state) rule 1).
+
+```test:running-clock
+the manual clock fires every timer due by an advance in due order whatever order they were armed in, cancels, moves the wall time and counts its reads; clock?/1 holds for the system and the manual clock and not for another module or term; the system clock reads UTC and a canceled timer never fires
+```
+
 ## 7. Credentials {#sources-credentials}
 
 <!-- surfex: deferred dco-tek/macaw/macaw_data#245: the host maps a source name to its configuration in the page runtime -->
