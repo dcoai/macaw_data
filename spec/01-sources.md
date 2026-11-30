@@ -1498,7 +1498,7 @@ the ceiling clamps a budget, reads a nil one at the ceiling and takes a page's l
 
 #### 6.2.1 Running them {#sources-running-pages-runtime}
 
-**macaw_live runs them** ([macaw_live 03 §2](https://github.com/dcoai/macaw_live/blob/main/spec/03-live-data.md#live-data-monitor), `Macaw.Live.Manager`): a process per source name per host holding this value, its reads in turns, its table read by readers alone. What it must meet:
+**macaw_data runs them** (§6.4.6, `Macaw.Data.Manager`), and macaw_live's pages read them ([macaw_live 03 §2](https://github.com/dcoai/macaw_live/blob/main/spec/03-live-data.md#live-data-monitor)): a process per source name per host holding this value, its reads in turns, its table read by readers alone. What it must meet:
 
 - **The managers run in processes,** one per source name per host (per viewer where required), their reads in turns with a liveness bound. The first render waits for a bounded time and then draws the loading state. (visualize.md C13 gap; dcotek_web.md C13.)
 - **`now` comes from the surface.** One instant per pulse keeps windows, freshness and ages consistent. (visualize.md C1.)
@@ -1555,7 +1555,7 @@ a tick with nothing due over ten readers costs a pinned count of reductions
 
 ### 6.4 Source managers {#sources-managers}
 
-**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values; macaw_live runs them in processes, one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) the manager, which holds the chunks and publishes them (§6.4.3), its reads and refresh (§6.4.4), and its memory and distinct values (§6.4.5).
+**A source manager is the one owner of a source's data on a host** (dco-tek/macaw/macaw#108): it holds the source's chunks, applies every change to them as an event, and serves every reader's window from what it holds, so readers never cause queries. macaw_data holds its logic as values beside the monitor (§6.3), pure and with errors as values, and runs them in processes of its own (§6.4.6), one manager per source name per host, one per viewer for a source that does not declare `viewer_independent` (§2.1). The parts are the subscriptions and their demand (§6.4.1), the read planner (§6.4.2) the manager, which holds the chunks and publishes them (§6.4.3), its reads and refresh (§6.4.4), its memory and distinct values (§6.4.5), and the processes that run them (§6.4.6).
 
 #### 6.4.1 Subscriptions and demand {#sources-managers-demand}
 
@@ -1635,7 +1635,7 @@ beyond its holding's own drain, a one-row increment costs the manager the same a
 
 #### 6.4.4 The manager's reads and refresh {#sources-managers-reads}
 
-**Readers never cause queries; the manager reads what its demand lacks.** The reads run off its process, in turns as macaw_live's do, so the value plans them, its owner runs them, and the value takes the answers.
+**Readers never cause queries; the manager reads what its demand lacks.** The reads run off its process, in turns (§6.4.6), so the value plans them, its owner runs them, and the value takes the answers.
 
 - **`take_reads(manager)`** answers `{reads, manager}`, the reads to run now: the read planner's (§6.4.2) for the demand, avoiding what is held and fresh and what is in flight, at the cost the manager has measured (`Planner.Cost`, the description's `cost:` its starting estimate) and `rows_per_slot:` a chunk's rows; one whole read for a source that doesn't name `:window` or is demanded whole. Each read is `%{id, range, window, snapshot}`, `window` the range's slots as a request's window (`nil` for everything) and `snapshot` whether it is a snapshot read (below), and is in flight until answered. **A pushing source's read reaching the top of the demand reads open-ended**, everything after its start, since the pushes keep that current. `request(manager, read, now)` is the read's request: its window, the manager's `params:` and `viewer:`, and for a pushing source its subscription (§2.3), so the answer states its position.
 - **`answer(manager, id, result, opts)`** takes a read's answer: `{:error, reason}` takes it out of flight, recorded as `{:read, id, reason}`, and its slots are planned again; `{:ok, delivery}` is applied at the next drain as a range replacement of exactly the slots it covered (§4.2): its rows in them, the rest dropped, everything held there retracted. `measured:` is what the read cost, observed into the cost model with its rows. An id not in flight is `{:error, [{[:read], :unknown}]}`.
@@ -1676,6 +1676,58 @@ for generated reads laid as several chunks, no chunk's column binary references 
 
 ```test:managers-distinct
 for generated holdings of number, text and category fields with missing values and windows, distinct/3 equals the distinct values of a direct fetch of the window; a window not held names its slots; an unknown field is its fault; over a dictionary column of 50,000 rows it allocates fewer words than the rows
+```
+
+#### 6.4.6 The processes {#sources-managers-processes}
+
+**macaw_data runs the manager's value in a process of its own,** `Macaw.Data.Manager`, with its supervisor (#450, #461, dco-tek/macaw/macaw#478 decision 6a), moved from macaw_live so a headless pipeline runs a named source's manager with no macaw_live, LiveView or macaw. What the process took from macaw_live is its supervisor's or a value passed in, so no module of it names `Phoenix` or `Macaw.Live`. macaw_live's pages are its readers.
+
+- **The supervisor,** `Macaw.Data.Manager.Supervisor`, is a host's to start and name: the library starts no process of its own. Its children, each named from its name (`child/2`), are a `Registry` of unique keys (`<name>.Registry`), where each manager registers with its table and whose meta holds the options every manager reads; a `DynamicSupervisor` of the managers (`<name>.Managers`); a `Task.Supervisor` of their turns (`<name>.Tasks`); and the heir of their tables (`<name>.Tables`), which owns the memory budget's table. Nothing is held outside the processes it starts, so two supervisors share no manager, budget or option. Its options are `memory:`, `detectors:` (§5), `notify:` with `topic:`, `told?:` and `grace:`, every fault at once by key: `{[key], :unknown_key}`, `{[:name], :required}`, `{[:memory], {:type, :pos_integer}}`, `{[:detectors, name], {:type, Macaw.Data.Source.Detector}}`, `{[:notify], {:type, :notify}}`, `{[:topic], :required}` beside a `notify:`, and `{[key], {:type, :function}}` for a `topic:` or `told?:` that is no function of one argument.
+- **What is passed in.** `notify:` is the change transport, `{module, arg}` whose `subscribe(arg, topic)` subscribes the calling process, and `topic:` a function of a source's name to its topic there: a manager subscribes when it starts, and a `{:macaw_data, :changed, name, what}` on its topic is a change notice of its source (§5), applied as a read of exactly what it names. `told?:` says of a source's entry whether its owner tells its manager when it has an answer (a derived output's): a read such a source answered `{:error, :loading}` waits for that notice, its readers not drawn down, and it is never polled; `fn _ -> false end` by default. The clock is each manager's `clock:` (§6.5), `Macaw.Data.Clock.System` by default.
+- **One per source per host,** keyed (`Macaw.Data.Manager.key/4`) by the source's name, the digest of its entry (the SHA-256 of its deterministic external form, `entry_digest/1`: an entry holding its rows is digested at the cost of writing it out once, never of walking each value as a document), the kernel's digest of what every read asks (the request's `params` and `as_of`), and the viewer's, none for a source that declares itself `viewer_independent` (§2.1). Everything else a request asks the reader finishes itself. A manager is started by the first reader that finds none (`ensure/3`; two racing take the one started first) with that reader's `clock:`, `tick:`, `timeout:` and `stale_after:`, and any reader finds it and its table with `lookup/2`, never calling it.
+- **A writer only.** It describes its source and subscribes to it where it pushes, plans its reads (`take_reads/1`, §6.4.2) and runs each in a **turn**, a process of its own under `<name>.Tasks`, its answer taken with what it cost in reductions (`answer/4`, `measured:`). A turn is bounded by `timeout:` (5,000 ms), armed on the clock before the work begins, and watches the manager, stopping at its end. A failed read is tried again after `tick:` doubled per failure up to 30,000 ms; a killed or crashed one leaves the status as it was, since a crash is a bug and never a source's answer. It buffers its source's pushes and drains them once per burst (§4), polls a source that doesn't push every `tick:` while a reader reads it (`poll/1`), and runs its detector every `every:` (§5).
+- **It publishes** each change in its table, ETS with `read_concurrency`: the chunks under `{id, write_seq}`, then one object of the index (§6.4.3), the held slots, the status and the params its reads ask (its key's, the description's defaults filled in), then the superseded versions deleted.
+- **A reader reads alone** (`Macaw.Data.Manager.Reader.read/3`): the table looked up in the `Registry` and its window read with `Macaw.Data.Source.Manager.read/3` over lookups of it, finished for the request; a version superseded meanwhile is read again from the index published since. It never calls the manager, so a manager busy with a write holds no reader. A window not held is `{:loading, nil}`, unless the source is down. The table's heir keeps it `grace:` (60,000 ms) past the manager's end, so a reader that found it reads it whole.
+- **Identical asks are finished once** (`Macaw.Data.Manager.Finished`): a finished window is kept in the table under its ask (the request but its `now`, viewer and subscription), its inputs (the `{id, write_seq}` of every published chunk it reads) and the served facts the chunks don't carry. The first asker claims it (`:ets.insert_new/2`) and finishes it in its own process; another reads the entry, or waits for the claimer's answer, or for its end and then takes the ask over. The manager deletes every entry one of whose inputs it superseded, and `info/2`'s `finished` counts the asks finished and the reductions they took.
+- **It tells only the readers a change concerns:** after each burst, each process of a reader whose window covers a chunk put or dropped, of a reader whose window has become held or that its source can't answer, and of every reader when its status moved, is sent `{:macaw_data, :source, key, %{reader => status}}`, once per process. A reader is `{pid, name}`. Its status is a monitor reader's (§6.3): `:loading`, `:live`, `{:down, reason}` with the last data kept, and `:stale` once live and unanswered past `stale_after:`; a window the value refuses is that reader's `{:down, {:request, faults}}`.
+- **The host's memory budget** (`memory:`, `Macaw.Data.Manager.Budget`): each manager puts its chunks' bytes in the budget's table after each publication. Over the budget, each manager's share is the budget in proportion to what it holds, every manager over its share evicts to it (§6.4.5) and tells the others, and it collects its heap once the work that evicted returns. `Macaw.Data.Manager.memory/1` reports the budget, each manager's bytes, the BEAM's binary memory and the ten processes holding the most, so a reader keeping evicted chunks alive is named. A manager that ends leaves the budget.
+- **Lifetime:** while a reader is subscribed, and `linger:` (5,000 ms) after the last leaves, then it stops and unsubscribes its source. It monitors each reader's process, whose readers leave at its `:DOWN`. A crashed manager is restarted by its supervisor. `info/2` answers its state through a call that monitors it: `{:error, {:down, reason}}` for a manager that ended, `{:error, :timeout}` past its bound.
+- **What stays in macaw_live** is the pages' side: a page's readers, its read turns, a visitor's overlay read through a manager's table (`Reader.read/4` there) and the reads a page holds in place of rows (`Read`), which name macaw's drawn states and overlay.
+
+```test:managers-process-key
+a manager's key names its source's entry by its external form's digest: equal entries one key, entries that differ two, and an entry holding its rows digested at under a fifth of a document walk of them
+```
+
+```test:managers-process-union
+two readers subscribing overlapping windows of one source cause one manager to read their union, each row once, held once, and each reads its own window from it
+```
+
+```test:managers-process-poll
+a polled time series is read every tick: only its open chunk and later, its settled chunks kept as they were published
+```
+
+```test:managers-process-readers
+a reader reads published chunks without calling the manager: a manager suspended mid-write leaves every held window readable, through its key and through a host's reader; a host's reader reads a window not held by subscribing, waiting and reading, then leaves; the published status is read by its key without calling the manager, loading with none running, and info/1 asks the manager at its default bound
+```
+
+```test:managers-process-finished
+readers asking one window at once finish it once, each answered the same delivery, and a one-off ask is finished in its asker's own process; an entry is deleted once its manager supersedes a chunk it read; a claimer answers every asker waiting, and one that ends leaves the ask to the next
+```
+
+```test:managers-process-budget
+under the host's budget a manager evicts only uncovered chunks, never a covered or open one; a holder of evicted chunks is named, and once it ends none holds them; a manager that ends leaves the budget; a budget that is no positive integer is the supervisor's fault; a manager's share is the whole budget while the host fits it, and in proportion to what it holds once over
+```
+
+```test:managers-process-supervisor
+macaw_data's own supervisor runs a named source's manager with no macaw_live, its children named from its name, its child spec a supervisor's under the name given; options it can't use are every fault at once, by key
+```
+
+```test:managers-process-notify
+a manager subscribes to its source's topic through the transport given and reads what a change notice of its source names, and nothing for another's; a source told? says its owner tells is never polled, and one it doesn't is polled every tick
+```
+
+```test:managers-process-no-live
+no module of the moved code names Phoenix or macaw_live's modules, and the check sees a planted one
 ```
 
 ### 6.5 The clock {#sources-running-clock}

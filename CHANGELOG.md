@@ -14,6 +14,10 @@
 
   No module of macaw_data names `Macaw.Layers.Form`, `Version`, `Tags`, `Limits` or `Url` now, and a test holds it so; macaw_data uses macaw_layers for its faults, names, digest and callback check only. spec/00 §5's readers drop the five form readers.
 
+### Changes
+
+- **The source managers' processes are macaw_data's: `Macaw.Data.Manager` and `Macaw.Data.Manager.Supervisor`** (#461, #450, dco-tek/macaw/macaw#478 decision 6a, spec/01 §6.4.6). A headless pipeline now runs a named source's manager with no macaw_live: the manager process, its budget, its tables' heir, its once-finished asks (`Macaw.Data.Manager.Finished`) and its table reader (`Macaw.Data.Manager.Reader`) moved from macaw_live with their tests. Their links to macaw_live are the supervisor's or passed in. Its `Registry`, managers, turns and tables are the supervisor's children, its call to a manager is its own, and an entry's key digest is the kernel's. The change transport and topic are `notify:` and `topic:`, and whether an owner tells its manager is `told?:`. The messages are tagged `:macaw_data`. A page's overlay read and the reads it holds (`Reader.read/4`, `Read`) name macaw's overlay and drawn states, so they stay with macaw_live for now. macaw_live keeps its own copy until its companion change switches to these.
+
 ## v0.20.1 (2026-11-30)
 
 **A measure's format reads no unit code per value again, the readers' building blocks are public, and the runtime clock is macaw_data's** (#458, #459, #453, #460). 0.20.0's move to `ucum` made `Macaw.Data.Format.measure/2` 2.7 times dearer per value (dco-tek/macaw/macaw#484). It now resolves its units once, below its cost before `ucum`, and a pinned cost test holds it there. The public functions the definition readers need (#453) let them move to macaw, and `Macaw.Data.Clock` is the clock the source managers will run on when they move in (#460, #450). Every answer is as in 0.20.0.
