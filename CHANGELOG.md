@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.20.0 (2026-11-30)
 
-### Upgrading
+**Data holds no color, and units are read by the `ucum` library** (dco-tek/macaw/macaw#478, #441). A schema says what a value means and never how it is drawn, so value entries lose their `color`, `:color` is no longer a data type (a column of colors is a `:term` column), and macaw_data no longer names `Macaw.Layers.Color` (#446, #447). `Macaw.Data.Unit` is now macaw's layer over `{:ucum, "~> 0.7.0"}` from Hex, which reads all of UCUM, with macaw's aliases, data and level dimensions, currency and display symbols kept on top (#442, #443, #444, #451). A combined source resolves each column's conversion once and applies it range-safely, about 17 times cheaper per value (#452), and a series reduction digests its step's identity once per read, never once per series (#440, for dco-tek/macaw/macaw_live#110, #111). Answers change, listed below, so this is a minor.
+
+### Upgrading from 0.19.x
 
 - **macaw_data holds no color** (#446, #447, dco-tek/macaw/macaw#478 decision 3, spec/01 §1.7). A schema says what a value means and never how it is drawn, and these were the two places a color still got in:
   - A value entry is `%{value: v, name: n}`. Its `color` is now `{:color_key, :color}` at its path, as on a description. Schema's value_colors/2 and color?/1 are gone, and `entry_keys/0` is `[:value, :name]`. **Migration:** declare a value's color on the rendering side, in the render context's field-keyed mapping, or let its `status` role choose it.
