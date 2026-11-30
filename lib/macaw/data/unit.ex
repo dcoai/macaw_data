@@ -177,39 +177,6 @@ defmodule Macaw.Data.Unit do
   # The micro sign (U+00B5), where UCUM prints the Greek mu (U+03BC).
   @prefix_symbols %{"u" => "µ"}
 
-  @telemetry %{
-    second: "s",
-    millisecond: "ms",
-    microsecond: "us",
-    nanosecond: "ns",
-    minute: "min",
-    hour: "h",
-    day: "d",
-    byte: "By",
-    kilobyte: "kBy",
-    megabyte: "MBy",
-    gigabyte: "GBy",
-    kibibyte: "KiBy",
-    mebibyte: "MiBy",
-    gibibyte: "GiBy",
-    bit: "bit",
-    kilobit: "kbit",
-    megabit: "Mbit",
-    percent: "%",
-    unit: "1",
-    hertz: "Hz",
-    celsius: "Cel",
-    fahrenheit: "[degF]",
-    kelvin: "K",
-    meter: "m",
-    # spelling: allow -- Telemetry.Metrics' own atom
-    metre: "m",
-    watt: "W",
-    kilowatt: "kW",
-    joule: "J",
-    pascal: "Pa"
-  }
-
   @superscripts %{
     ?0 => "⁰",
     ?1 => "¹",
@@ -626,10 +593,8 @@ defmodule Macaw.Data.Unit do
   end
 
   @doc """
-  The code of a `Telemetry.Metrics` unit — its unit atom, or the `to` of a `{from, to}`
-  conversion — with no dependency on `telemetry_metrics` (spec/03 §7). `:native` has
-  no fixed size until a definition converts it, and an atom not in the table is refused
-  rather than guessed at.
+  The code of a `Telemetry.Metrics` unit: `Macaw.Data.Source.Telemetry.unit/1`, whose
+  table lives beside the telemetry source that reads it (spec/03 §7, spec/01 §10.3.1).
 
   ## Examples
 
@@ -642,15 +607,7 @@ defmodule Macaw.Data.Unit do
   """
   @spec from_telemetry(atom() | {atom(), atom()}) ::
           {:ok, code()} | {:error, :native | {:unknown, term()}}
-  def from_telemetry({_from, to}), do: from_telemetry(to)
-  def from_telemetry(:native), do: {:error, :native}
-
-  def from_telemetry(unit) do
-    case Map.fetch(@telemetry, unit) do
-      {:ok, code} -> {:ok, code}
-      :error -> {:error, {:unknown, unit}}
-    end
-  end
+  defdelegate from_telemetry(unit), to: Macaw.Data.Source.Telemetry, as: :unit
 
   # -- reading ------------------------------------------------------------------------
 

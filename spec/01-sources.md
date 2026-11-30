@@ -1967,6 +1967,47 @@ start_link judges every definition and option in the caller, every fault at once
 calls answer values when the collector is gone and its handler is detached; a collector that stops during a call is a value, not an exit
 ```
 
+#### 10.3.1 Units {#sources-telemetry-units}
+
+`Macaw.Data.Source.Telemetry.unit/1` maps the unit atom a `Telemetry.Metrics` definition carries — or the `to` of its `{from, to}` conversion — to a code. macaw_data does not depend on `telemetry_metrics`; this is a table of atoms:
+
+| Atom | Code |
+|---|---|
+| `:second` | `s` |
+| `:millisecond` | `ms` |
+| `:microsecond` | `us` |
+| `:nanosecond` | `ns` |
+| `:minute` | `min` |
+| `:hour` | `h` |
+| `:day` | `d` |
+| `:byte` | `By` |
+| `:kilobyte` | `kBy` |
+| `:megabyte` | `MBy` |
+| `:gigabyte` | `GBy` |
+| `:kibibyte` | `KiBy` |
+| `:mebibyte` | `MiBy` |
+| `:gibibyte` | `GiBy` |
+| `:bit` | `bit` |
+| `:kilobit` | `kbit` |
+| `:megabit` | `Mbit` |
+| `:percent` | `%` |
+| `:unit` | `1` |
+| `:hertz` | `Hz` |
+| `:celsius` | `Cel` |
+| `:fahrenheit` | `[degF]` |
+| `:kelvin` | `K` |
+| `:meter`, `:metre` <!-- spelling: allow --> | `m` |
+| `:watt` | `W` |
+| `:kilowatt` | `kW` |
+| `:joule` | `J` |
+| `:pascal` | `Pa` |
+
+It returns `{:ok, code}`, a code of [03 §1](03-units.md#units-codes), `{:error, :native}` for `:native` — a measurement in the VM's native time unit has no fixed size, and a definition converts it first (`unit: {:native, :millisecond}`) — and `{:error, {:unknown, atom}}` for any other atom, so a misspelled unit is refused rather than turned into an annotation. `:unit` is `Telemetry.Metrics`' own default, the dimensionless `1`. (`Telemetry.Metrics` converts `:kilobyte` by 1,000, which is UCUM's `kBy`.)
+
+```test:units-telemetry-map
+every Telemetry.Metrics unit atom of the table maps to its code, a {from, to} pair to its target, and :native and an unknown atom are refused
+```
+
 ### 10.4 Static {#sources-static}
 
 **`Macaw.Data.Source.Static`: a source of fixed data** (macaw_data#308), so a tutorial, a test fixture or a demo reads rows written once with no source of its own (research #36's static source).

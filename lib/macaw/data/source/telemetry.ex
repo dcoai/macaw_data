@@ -12,7 +12,7 @@ defmodule Macaw.Data.Source.Telemetry do
   Each metric is a source (`sources/1`, `source/2`) whose rows are `%{t: DateTime, value:
   v}` plus the metric's tags, and whose schema says so: `t` the `:time` window field;
   `value` labeled with the definition's description (else its name), in the definition's
-  unit as a UCUM code (`Macaw.Data.Unit.from_telemetry/1`) with the quantity it implies,
+  unit as a UCUM code (`unit/1`) with the quantity it implies,
   each tag a category. A counter's value is the count so far for its tags and a sum's the
   running total; a last value's, a summary's and a distribution's the measurement.
   `value`'s `metric_kind` is `:counter` for a counter or a sum and `:gauge` otherwise. The
@@ -76,6 +76,40 @@ defmodule Macaw.Data.Source.Telemetry do
 
   # The facts the reporter options may say of `value`.
   @facts [:polarity, :bounds, :target, :metric_kind]
+
+  # The code of each `Telemetry.Metrics` unit atom (spec/01 §10.3.1).
+  @units %{
+    second: "s",
+    millisecond: "ms",
+    microsecond: "us",
+    nanosecond: "ns",
+    minute: "min",
+    hour: "h",
+    day: "d",
+    byte: "By",
+    kilobyte: "kBy",
+    megabyte: "MBy",
+    gigabyte: "GBy",
+    kibibyte: "KiBy",
+    mebibyte: "MiBy",
+    gibibyte: "GiBy",
+    bit: "bit",
+    kilobit: "kbit",
+    megabit: "Mbit",
+    percent: "%",
+    unit: "1",
+    hertz: "Hz",
+    celsius: "Cel",
+    fahrenheit: "[degF]",
+    kelvin: "K",
+    meter: "m",
+    # spelling: allow -- Telemetry.Metrics' own atom
+    metre: "m",
+    watt: "W",
+    kilowatt: "kW",
+    joule: "J",
+    pascal: "Pa"
+  }
 
   # How long a source's call waits for the collector before answering `{:error, :timeout}`.
   @call_timeout 5_000
@@ -147,6 +181,37 @@ defmodule Macaw.Data.Source.Telemetry do
           reason: reason,
           what: "not a telemetry collector",
           words: &words/1
+    end
+  end
+
+  @doc """
+  The UCUM code of a `Telemetry.Metrics` unit — its unit atom, or the `to` of a
+  `{from, to}` conversion — with no dependency on `telemetry_metrics` (spec/01 §10.3.1):
+  the unit a metric's `value` is in. `:native` has no fixed size until a definition
+  converts it, and an atom not in the table is refused rather than guessed at.
+  `Macaw.Data.Unit.from_telemetry/1` is this function.
+
+  ## Examples
+
+      iex> Macaw.Data.Source.Telemetry.unit(:millisecond)
+      {:ok, "ms"}
+
+      iex> Macaw.Data.Source.Telemetry.unit({:native, :microsecond})
+      {:ok, "us"}
+
+      iex> Macaw.Data.Source.Telemetry.unit(:native)
+      {:error, :native}
+
+  """
+  @spec unit(atom() | {atom(), atom()}) ::
+          {:ok, Unit.code()} | {:error, :native | {:unknown, term()}}
+  def unit({_from, to}), do: unit(to)
+  def unit(:native), do: {:error, :native}
+
+  def unit(unit) do
+    case Map.fetch(@units, unit) do
+      {:ok, code} -> {:ok, code}
+      :error -> {:error, {:unknown, unit}}
     end
   end
 
@@ -367,7 +432,7 @@ defmodule Macaw.Data.Source.Telemetry do
   defp measure_of(:counter, _unit), do: %{unit: "1", quantity: quantity("1")}
 
   defp measure_of(_kind, unit) do
-    case Unit.from_telemetry(unit) do
+    case unit(unit) do
       {:ok, code} ->
         Map.reject(%{unit: code, quantity: quantity(code)}, fn {_k, v} -> is_nil(v) end)
 

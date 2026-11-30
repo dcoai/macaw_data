@@ -177,44 +177,7 @@ codes of one dimension convert by their factors exactly; the affine units by the
 
 ## 7. `Telemetry.Metrics` units {#units-telemetry}
 
-`Macaw.Data.Unit.from_telemetry/1` maps the unit atom a `Telemetry.Metrics` definition carries — or the `to` of its `{from, to}` conversion — to a code. macaw_data does not depend on `telemetry_metrics`; this is a table of atoms:
-
-| Atom | Code |
-|---|---|
-| `:second` | `s` |
-| `:millisecond` | `ms` |
-| `:microsecond` | `us` |
-| `:nanosecond` | `ns` |
-| `:minute` | `min` |
-| `:hour` | `h` |
-| `:day` | `d` |
-| `:byte` | `By` |
-| `:kilobyte` | `kBy` |
-| `:megabyte` | `MBy` |
-| `:gigabyte` | `GBy` |
-| `:kibibyte` | `KiBy` |
-| `:mebibyte` | `MiBy` |
-| `:gibibyte` | `GiBy` |
-| `:bit` | `bit` |
-| `:kilobit` | `kbit` |
-| `:megabit` | `Mbit` |
-| `:percent` | `%` |
-| `:unit` | `1` |
-| `:hertz` | `Hz` |
-| `:celsius` | `Cel` |
-| `:fahrenheit` | `[degF]` |
-| `:kelvin` | `K` |
-| `:meter`, `:metre` <!-- spelling: allow --> | `m` |
-| `:watt` | `W` |
-| `:kilowatt` | `kW` |
-| `:joule` | `J` |
-| `:pascal` | `Pa` |
-
-It returns `{:ok, code}`, `{:error, :native}` for `:native` — a measurement in the VM's native time unit has no fixed size, and a definition converts it first (`unit: {:native, :millisecond}`) — and `{:error, {:unknown, atom}}` for any other atom, so a misspelled unit is refused rather than turned into an annotation. `:unit` is `Telemetry.Metrics`' own default, the dimensionless `1`. (`Telemetry.Metrics` converts `:kilobyte` by 1,000, which is UCUM's `kBy`.)
-
-```test:units-telemetry-map
-every Telemetry.Metrics unit atom of the table maps to its code, a {from, to} pair to its target, and :native and an unknown atom are refused
-```
+`Macaw.Data.Unit.from_telemetry/1` maps the unit atom a `Telemetry.Metrics` definition carries to a code. The table and the function that reads it, `Macaw.Data.Source.Telemetry.unit/1`, live beside the telemetry source, their only reader, and are stated in [01 §10.3.1](01-sources.md#sources-telemetry-units); `from_telemetry/1` is that function.
 
 ```test:units-metresis-parity
 every unit of metresis's vocabulary, transcribed in the parity table, is a code here of its family's one dimension, no two folded into one, its symbol read by parse_alias/1 or named among the choices, and converts as metresis converts it, refusals included

@@ -9,7 +9,7 @@ defmodule Macaw.Data.SourceTelemetryTest do
 
   import Telemetry.Metrics
 
-  alias Macaw.Data.{Delivery, Schema, Source}
+  alias Macaw.Data.{Delivery, Schema, Source, Unit}
   alias Macaw.Data.Source.{Combined, Conformance, Description, Request, Telemetry}
 
   doctest Telemetry
@@ -550,6 +550,70 @@ defmodule Macaw.Data.SourceTelemetryTest do
 
       _queued ->
         :ok
+    end
+  end
+
+  describe "from_telemetry/1" do
+    @tag verifies: "units-telemetry-map"
+    test "Telemetry.Metrics units map to UCUM codes" do
+      expected = [
+        second: "s",
+        millisecond: "ms",
+        microsecond: "us",
+        nanosecond: "ns",
+        minute: "min",
+        hour: "h",
+        day: "d",
+        byte: "By",
+        kilobyte: "kBy",
+        megabyte: "MBy",
+        gigabyte: "GBy",
+        kibibyte: "KiBy",
+        mebibyte: "MiBy",
+        gibibyte: "GiBy",
+        bit: "bit",
+        kilobit: "kbit",
+        megabit: "Mbit",
+        percent: "%",
+        unit: "1",
+        hertz: "Hz",
+        celsius: "Cel",
+        fahrenheit: "[degF]",
+        kelvin: "K",
+        meter: "m",
+        # spelling: allow -- Telemetry.Metrics' own atom
+        metre: "m",
+        watt: "W",
+        kilowatt: "kW",
+        joule: "J",
+        pascal: "Pa"
+      ]
+
+      for {atom, code} <- expected do
+        assert Unit.from_telemetry(atom) == {:ok, code}
+        assert Unit.valid?(code), code
+      end
+    end
+
+    @tag verifies: "units-telemetry-map"
+    test "a conversion maps its target; native and an unknown atom are refused" do
+      assert Unit.from_telemetry({:native, :millisecond}) == {:ok, "ms"}
+      assert Unit.from_telemetry({:byte, :kilobyte}) == {:ok, "kBy"}
+      assert Unit.from_telemetry(:native) == {:error, :native}
+      assert Unit.from_telemetry(:milisecond) == {:error, {:unknown, :milisecond}}
+    end
+  end
+
+  describe "unit/1" do
+    @tag verifies: "units-telemetry-map"
+    test "the table lives here, and Unit.from_telemetry/1 is this function" do
+      for atom <- ~w(second millisecond byte kilobyte percent unit celsius meter pascal)a,
+          do: assert(Telemetry.unit(atom) == Unit.from_telemetry(atom), inspect(atom))
+
+      assert Telemetry.unit({:native, :millisecond}) == {:ok, "ms"}
+      assert Telemetry.unit(:native) == {:error, :native}
+      assert Telemetry.unit(:milisecond) == {:error, {:unknown, :milisecond}}
+      assert Telemetry.unit("ms") == {:error, {:unknown, "ms"}}
     end
   end
 end
