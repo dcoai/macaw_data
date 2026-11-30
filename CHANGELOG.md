@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.20.1 (2026-11-30)
+
+**A measure's format reads no unit code per value again, the readers' building blocks are public, and the runtime clock is macaw_data's** (#458, #459, #453, #460). 0.20.0's move to `ucum` made `Macaw.Data.Format.measure/2` 2.7 times dearer per value (dco-tek/macaw/macaw#484). It now resolves its units once, below its cost before `ucum`, and a pinned cost test holds it there. The public functions the definition readers need (#453) let them move to macaw, and `Macaw.Data.Clock` is the clock the source managers will run on when they move in (#460, #450). Every answer is as in 0.20.0.
+
+### Changes
 
 - **A measure's default format resolves its unit once** (#459, #458, spec/05 §6, spec/03 §6). `Macaw.Data.Format.for_measure/2` keeps each conversion and suffix it writes by, resolved with `Macaw.Data.Unit.conversion/2`, so `Macaw.Data.Format.measure/2` applies a conversion with `Macaw.Data.Unit.convert/2` and reads no unit code per value. Since `ucum` (0.20.0) each read cost more, which put one value at 1,185 reductions for 4.5 `ms`, 6,386 for 1,500,000 `By` and 70 for 42 `%`. It is now 135, 349 and 70, against 444, 2,515 and 70 before `ucum` (2026-11-30, Elixir path). `Macaw.Data.Quantity.bounds/2` resolves one conversion for both bounds: 927 reductions for `:ratio` in `%`, from 1,440. A cost test pins these, and `Macaw.Data.Unit.parse/1` (303 for `ms`, from 115, nearly all `Ucum.parse/1`'s) and `Macaw.Data.Unit.symbol/2` (379, from 173).
 - **The runtime clock is macaw_data's: `Macaw.Data.Clock`, `Clock.System` and `Clock.Manual`** (#460, #450, dco-tek/macaw/macaw#478 decision 6a, spec/01 §6.5). The source managers move here from macaw_live, and the clock moves first, since they read it. It is the same behavior over an argument, with the same system and manual clocks, its tests unchanged in what they assert. It is additive: macaw_live keeps its own until its companion change switches it over.
