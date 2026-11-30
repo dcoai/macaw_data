@@ -498,6 +498,39 @@ defmodule Macaw.Data.SchemaTest do
                ~s(v.quantity: unit "By" does not measure :duration \(spec/03 §13\))
     end
 
+    # Units and quantities are macaw_units' (#469); the faults a schema gives for them, and
+    # their words, are the ones it gave with its own copies, the quantity's naming the
+    # module that holds the list now.
+    @tag verifies: "schema-measure"
+    test "a unit's and a quantity's faults read as they did before units moved" do
+      sentence = fn fields -> Enum.map(faults(fields), &Schema.format_error/1) end
+
+      assert sentence.(%{v: %{type: :number, unit: ""}}) ==
+               ["v.unit: must be a unit: a non-empty string, a UCUM code"]
+
+      assert sentence.(%{v: %{type: :number, unit: "m/"}}) ==
+               [~s(v.unit: a UCUM code does not read at "" \(spec/03 §1\))]
+
+      assert sentence.(%{v: %{type: :number, unit: "{iso4217:ZZZ}"}}) ==
+               [
+                 ~s(v.unit: "ZZZ" is not an ISO 4217 code of the currency extension \(spec/03 §1\))
+               ]
+
+      assert sentence.(%{v: %{type: :number, unit: "kmin"}}) ==
+               [~s(v.unit: "min" is not metric, so it takes no prefix \("k"\) \(spec/03 §1\))]
+
+      assert sentence.(%{v: %{type: :number, quantity: :sheep_per_hour}}) ==
+               [
+                 "v.quantity: :sheep_per_hour is not a quantity: one of Macaw.Units.Quantity.all/0 (spec/03 §13)"
+               ]
+
+      assert sentence.(%{v: %{type: :number, quantity: "duration"}}) ==
+               ["v.quantity: must be a name: an atom or a non-empty string"]
+
+      assert sentence.(%{v: %{type: :number, unit: "Cel", quantity: :duration}}) ==
+               [~s(v.quantity: unit "Cel" does not measure :duration \(spec/03 §13\))]
+    end
+
     @tag verifies: "schema-measure"
     test "a pair is checked only once each of it is good" do
       assert faults(%{v: %{type: :number, unit: "mss", quantity: :duration}}) ==
@@ -513,8 +546,8 @@ defmodule Macaw.Data.SchemaTest do
 
     @tag verifies: "schema-measure"
     test "every quantity in its base unit, and the units feeds write, pass" do
-      for q <- Macaw.Data.Quantity.all() do
-        unit = Macaw.Data.Quantity.base_unit!(q) || "{iso4217:USD}"
+      for q <- Macaw.Units.Quantity.all() do
+        unit = Macaw.Units.Quantity.base_unit!(q) || "{iso4217:USD}"
         assert {:ok, _} = Schema.new(%{v: %{type: :number, unit: unit, quantity: q}})
       end
 
@@ -539,8 +572,8 @@ defmodule Macaw.Data.SchemaTest do
             :gigabyte,
             :percent
           ] do
-        {:ok, code} = Macaw.Data.Unit.from_telemetry(unit)
-        measure = %{unit: code, quantity: Macaw.Data.Quantity.of_unit!(code)}
+        {:ok, code} = Macaw.Data.Source.Telemetry.unit(unit)
+        measure = %{unit: code, quantity: Macaw.Units.Quantity.of_unit!(code)}
         description = Map.reject(Map.put(measure, :type, :number), fn {_k, v} -> v == nil end)
         assert {:ok, _} = Schema.new(%{value: description}), "#{inspect(unit)} → #{code}"
       end

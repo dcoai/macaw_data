@@ -461,7 +461,7 @@ defmodule Macaw.Data.SourceCombinedTest do
       {:ok, delivery} = fetch(Combined.new!([telemetry(), history]), [at(0), at(120)])
 
       assert column(delivery, :value) ==
-               Enum.map(0..59, &Macaw.Data.Unit.convert!(&1 / 1000, "s", "ms")) ++
+               Enum.map(0..59, &Macaw.Units.Unit.convert!(&1 / 1000, "s", "ms")) ++
                  Enum.map(60..120, &(&1 * 1.0))
 
       assert hd(Delivery.rows!(delivery)) == %{"from" => :h, t: at(0), value: 0.0, panel: "a"}

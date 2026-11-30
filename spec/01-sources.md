@@ -563,8 +563,8 @@ fold_column/4 over 100,000 int64 values allocates under 2,000 words, its words g
 | Key | Value | For a field of type | Meaning |
 |---|---|---|---|
 | `type` | `:time`, `:number`, `:category`, `:text`, `:point` or `:term` | required, every field | what the column is. A `:time` field holds **instants** (`DateTime`, `NaiveDateTime` or `Date` values, or ISO 8601 strings), never numbers: a count of ticks or a sequence number is `:number`. A `:point` field holds **geographic positions**, `{longitude, latitude}`. A `:term` field holds any value, carried as given and never judged: a color a host keeps is one (§1.7) |
-| `unit` | a UCUM code | `:number` | the unit the values are in, a code `Macaw.Data.Unit.parse/1` reads ([03 §1](03-units.md#units-codes)) |
-| `quantity` | one of `Macaw.Data.Quantity.all/0` | `:number` | what the unit measures ([03 §8](03-units.md#quantities)) |
+| `unit` | a UCUM code | `:number` | the unit the values are in, a code `Macaw.Units.Unit.parse/1` reads ([03 §1](03-units.md#units-codes)) |
+| `quantity` | one of `Macaw.Units.Quantity.all/0` | `:number` | what the unit measures ([03 §8](03-units.md#quantities)) |
 | `label` | a string | every type | the field's name for a person: `"Request time"` |
 | `order` | a non-empty list of distinct states: strings, atoms or numbers | `:category` | the states in their order, first to last |
 | `status` | a map from a state to a role | `:category` | what each state means: `%{"ok" => :good, "warn" => :warning}` |
@@ -641,9 +641,9 @@ window_field/1 is the marked field, else the only time field not marked false, e
 ### 1.6 Measures, status and continuity {#sources-schema-measure}
 
 **A measure is checked against the vocabulary**, so a misspelled unit or an unknown quantity is refused where the source describes itself:
-- **`unit`** is a non-empty string (else `{:type, :unit}`) that `Macaw.Data.Unit.parse/1` reads, else `{:unit, code, reason}` with its reason. A symbol a person types (`°C`, `KB`) is not a code; a source reads it with `Macaw.Data.Unit.parse_alias/1` first.
-- **`quantity`** is an atom other than `nil`, `true` and `false` (else `{:type, :name}`) that is one of `Macaw.Data.Quantity.all/0`, else `{:unknown_quantity, quantity}`.
-- **The pair.** A field giving both, each good, is checked by `Macaw.Data.Quantity.resolve/1`: a unit not of its quantity's dimension is `{:quantity, quantity, code}` at `[name, :quantity]`.
+- **`unit`** is a non-empty string (else `{:type, :unit}`) that `Macaw.Units.Unit.parse/1` reads, else `{:unit, code, reason}` with its reason. A symbol a person types (`°C`, `KB`) is not a code; a source reads it with macaw_format's `Macaw.Format.Alias.parse/1` first ([03 §3](03-units.md#units-aliases)).
+- **`quantity`** is an atom other than `nil`, `true` and `false` (else `{:type, :name}`) that is one of `Macaw.Units.Quantity.all/0`, else `{:unknown_quantity, quantity}`.
+- **The pair.** A field giving both, each good, is checked by `Macaw.Units.Quantity.resolve/1`: a unit not of its quantity's dimension is `{:quantity, quantity, code}` at `[name, :quantity]`.
 
 **`status`'s roles** are a theme's words (`:good`, `:warning`, `:bad`, `:info`, `:neutral`), carried by their spelling and not checked against a list, so a role a theme adds needs no change here. A role is a word, never a color (§1.7). **`continuity`** is carried for the components that draw a source; gaps follow it.
 
@@ -704,7 +704,7 @@ Two schemas can describe the same data in different words: a live feed and a sto
 |---|---|
 | `:missing` | `other` has no field of that name, compared as strings |
 | `{:type, a, b}` | `other`'s field is of type `b` where `schema`'s is `a` |
-| `{:unit, a, b}` | a `:number` field whose units do not convert, `other`'s `b` to `schema`'s `a` by `Macaw.Data.Unit.conversion/2`, or one absent facing a present one; two absent agree |
+| `{:unit, a, b}` | a `:number` field whose units do not convert, `other`'s `b` to `schema`'s `a` by `Macaw.Units.Unit.conversion/2`, or one absent facing a present one; two absent agree |
 | `{:identity, a, b}` | the two declare different identity fields, `a` and `b` whether each declares `identity: true` on it. Checked for every field either declares, so an identity field only `other` has is a fault, by its string: reading `other`'s rows as `schema`'s would merge what `other` tells apart |
 
 No other attribute is compared: a label, an implied quantity, `polarity`, `bounds` or `order` is what each source knows, and reading `other`'s rows keeps `schema`'s.

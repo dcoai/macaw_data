@@ -9,7 +9,8 @@ defmodule Macaw.Data.SourceTelemetryTest do
 
   import Telemetry.Metrics
 
-  alias Macaw.Data.{Delivery, Schema, Source, Unit}
+  alias Macaw.Data.{Delivery, Schema, Source}
+  alias Macaw.Units.Unit
   alias Macaw.Data.Source.{Combined, Conformance, Description, Request, Telemetry}
 
   doctest Telemetry
@@ -553,7 +554,9 @@ defmodule Macaw.Data.SourceTelemetryTest do
     end
   end
 
-  describe "from_telemetry/1" do
+  # `Macaw.Data.Unit.from_telemetry/1` until units moved to macaw_units (#469): the map
+  # stays here beside the source, its only reader, and answers codes macaw_units reads.
+  describe "unit/1" do
     @tag verifies: "units-telemetry-map"
     test "Telemetry.Metrics units map to UCUM codes" do
       expected = [
@@ -590,25 +593,25 @@ defmodule Macaw.Data.SourceTelemetryTest do
       ]
 
       for {atom, code} <- expected do
-        assert Unit.from_telemetry(atom) == {:ok, code}
+        assert Telemetry.unit(atom) == {:ok, code}
         assert Unit.valid?(code), code
       end
     end
 
     @tag verifies: "units-telemetry-map"
     test "a conversion maps its target; native and an unknown atom are refused" do
-      assert Unit.from_telemetry({:native, :millisecond}) == {:ok, "ms"}
-      assert Unit.from_telemetry({:byte, :kilobyte}) == {:ok, "kBy"}
-      assert Unit.from_telemetry(:native) == {:error, :native}
-      assert Unit.from_telemetry(:milisecond) == {:error, {:unknown, :milisecond}}
+      assert Telemetry.unit({:native, :millisecond}) == {:ok, "ms"}
+      assert Telemetry.unit({:byte, :kilobyte}) == {:ok, "kBy"}
+      assert Telemetry.unit(:native) == {:error, :native}
+      assert Telemetry.unit(:milisecond) == {:error, {:unknown, :milisecond}}
     end
-  end
 
-  describe "unit/1" do
     @tag verifies: "units-telemetry-map"
-    test "the table lives here, and Unit.from_telemetry/1 is this function" do
-      for atom <- ~w(second millisecond byte kilobyte percent unit celsius meter pascal)a,
-          do: assert(Telemetry.unit(atom) == Unit.from_telemetry(atom), inspect(atom))
+    test "the table lives here, and each code it answers is a unit macaw_units reads" do
+      for atom <- ~w(second millisecond byte kilobyte percent unit celsius meter pascal)a do
+        assert {:ok, code} = Telemetry.unit(atom)
+        assert {:ok, _components} = Unit.parse(code), inspect(atom)
+      end
 
       assert Telemetry.unit({:native, :millisecond}) == {:ok, "ms"}
       assert Telemetry.unit(:native) == {:error, :native}

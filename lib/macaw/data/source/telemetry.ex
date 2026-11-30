@@ -49,7 +49,8 @@ defmodule Macaw.Data.Source.Telemetry do
 
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
-  alias Macaw.Data.{Delivery, Fault, Quantity, Schema, Table, Unit}
+  alias Macaw.Data.{Delivery, Fault, Schema, Table}
+  alias Macaw.Units.{Quantity, Unit}
   alias Macaw.Data.Source.{Description, Push, Request}
 
   @enforce_keys [:server, :metric]
@@ -188,8 +189,10 @@ defmodule Macaw.Data.Source.Telemetry do
   The UCUM code of a `Telemetry.Metrics` unit — its unit atom, or the `to` of a
   `{from, to}` conversion — with no dependency on `telemetry_metrics` (spec/01 §10.3.1):
   the unit a metric's `value` is in. `:native` has no fixed size until a definition
-  converts it, and an atom not in the table is refused rather than guessed at.
-  `Macaw.Data.Unit.from_telemetry/1` is this function.
+  converts it, and an atom not in the table is refused rather than guessed at. The code
+  is one `Macaw.Units.Unit` reads (spec/03 §7). This was the unit module's
+  `from_telemetry/1` before units moved to macaw_units, and stays here beside the source,
+  its only reader.
 
   ## Examples
 

@@ -24,6 +24,18 @@
 
   CI's adopter build boots from the package's files as Hex would select them while macaw_base is a git dependency, since Hex packages no git dependency.
 
+- **Units and quantities are macaw_units', formats macaw_format's: macaw_data's copies are gone** (#469, #468, dco-tek/macaw/macaw#478 steps 4 and 5, dco-tek/macaw/macaw_units#1, dco-tek/macaw/macaw_format#1, spec/00 §3, spec/03, spec/05). The family had two of each, so macaw_data now takes units as meaning from macaw_units, by git at a pinned commit until the family's release, on the same macaw_base, and `ucum` through it (macaw_data calls `Ucum` nowhere, so its own `{:ucum, …}` is gone). **It does not depend on macaw_format**: nothing of macaw_data writes a value for a person. A test holds both, and that no file of lib names `Macaw.Data.Unit`, `Macaw.Data.Quantity` or `Macaw.Data.Format`. spec/03 and spec/05 point to where each section now lives, every heading and anchor kept; spec/03 §7 (the telemetry units) stays here. A schema's checks, a combined source's conversions and the telemetry source's map read macaw_units, with the same answers, and every fault sentence a schema gives for a unit or a quantity reads as it did but one, below. What a caller changes:
+  - `Macaw.Data.Unit` is `Macaw.Units.Unit`: `parse/1`, `valid?/1`, `dimension/1`, `factor/1`, `currency/1`, `minor_units/1`, `kind/1`, `conversion/2`, `convert/3`, `convert/2`, `symbol/2` and `format_error/1`, the same answers. Its `!` twins raise `Macaw.Units.Error`, where they raised `Macaw.Data.Error`, with the same `reason` and words;
+  - `Macaw.Data.Unit`'s `parse_alias/1` is `Macaw.Format.Alias.parse/1` (macaw_format), and the words of its reasons, `{:ambiguous, symbol, choices}` and `{:unknown_alias, symbol}`, are `Macaw.Format.Alias.format_error/1`'s;
+  - `Macaw.Data.Unit`'s `from_telemetry/1` is `Macaw.Data.Source.Telemetry.unit/1`, which it always was; it stays here beside the telemetry source;
+  - `Macaw.Data.Unit.Currency`, which was hidden, moved to macaw_units, hidden there too: read its table through `Macaw.Units.Unit.currency/1` and `Macaw.Units.Unit.minor_units/1`;
+  - `Macaw.Data.Quantity`'s meaning is `Macaw.Units.Quantity`: `all/0`, `base_unit/1`, `kind/1`, `bounds/1,2`, `additivity/1,2`, `of_unit/1` and `resolve/1`, with their twins, which raise `Macaw.Units.Error`;
+  - `Macaw.Data.Quantity`'s presentation is `Macaw.Format.Quantity` (macaw_format): `family/2,3`, `systems/0` and `label/1`, with their twins, which raise `Macaw.Format.Error`;
+  - `Macaw.Data.Format` is `Macaw.Format`, and `Macaw.Data.Format.Locale`, `Measure` and `Time` are `Macaw.Format.Locale`, `Measure` and `Time` (macaw_format), their twins raising `Macaw.Format.Error`;
+  - one sentence reads differently: a schema's quantity not in the list names the module that holds it now, `":sheep_per_hour is not a quantity: one of Macaw.Units.Quantity.all/0 (spec/03 §13)"`.
+
+  **Fixed by the move:** `Format.for_measure(%{quantity: :currency})` raised a `MatchError` in macaw_data's copy, a currency quantity with no unit; macaw_format's answers it (dco-tek/macaw/macaw_format#1). spec/00 §5's readers drop the four format readers, and the tests of the copies went with them to macaw_units and macaw_format; a test of macaw_data's that a twin keeps its module's words now uses a static source's twin.
+
 ### Changes
 
 - **`Macaw.Data.Manager.Supervisor.child/2` names `:tables` and `:budget` as documented** (#465, #464, dco-tek/macaw/macaw_live#138, spec/01 §6.4.6): `<name>.Tables` and `<name>.Budget`, where an alias in the module expanded them to `<name>.Macaw.Data.Manager.Tables` and `<name>.Macaw.Data.Manager.Budget`. A doctest holds every child's name.

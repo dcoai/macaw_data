@@ -13,8 +13,8 @@ defmodule Macaw.Data.Schema do
   role, spec/01 §1.7; dco-tek/macaw/macaw#478). A declared value may be an entry,
   `%{value: v, name: "Display"}`, its display name what a person reads of it.
 
-  A `unit` is a UCUM code `Macaw.Data.Unit` reads and a `quantity` one of
-  `Macaw.Data.Quantity.all/0`, and when both are given the unit measures the quantity
+  A `unit` is a UCUM code `Macaw.Units.Unit` reads and a `quantity` one of
+  `Macaw.Units.Quantity.all/0` (macaw_units), and when both are given the unit measures the quantity
   (spec/01 §1.6). A field whose value names the thing a row is about says
   `identity: true`, several such fields together naming it (spec/01 §1.4). The window
   field is `window_field/1`'s (spec/01 §1.5).
@@ -54,7 +54,8 @@ defmodule Macaw.Data.Schema do
 
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
-  alias Macaw.Data.{Quantity, Table, Unit}
+  alias Macaw.Data.Table
+  alias Macaw.Units.{Quantity, Unit}
 
   @enforce_keys [:fields, :version]
   # `identity` is derived by `new/1`: the identity fields in order, read once per schema
@@ -683,7 +684,7 @@ defmodule Macaw.Data.Schema do
   defp spelled_value(%{value: value} = entry), do: %{entry | value: spell(value)}
   defp spelled_value(value), do: spell(value)
 
-  # A unit is a UCUM code `Macaw.Data.Unit` reads (spec/03 §1, visualize D-157).
+  # A unit is a UCUM code `Macaw.Units.Unit` reads (spec/03 §1, visualize D-157).
   defp unit(value, path) when is_binary(value) and value != "" do
     case Unit.parse(value) do
       {:ok, _components} -> []
@@ -694,7 +695,7 @@ defmodule Macaw.Data.Schema do
   defp unit(_value, path), do: [{path, {:type, :unit}}]
 
   # A numeric field giving a unit and a quantity, each good on its own, gives a unit of
-  # that quantity (spec/03 §13, visualize D-157): the pair is `Macaw.Data.Quantity.resolve/1`'s, so
+  # that quantity (spec/03 §13, visualize D-157): the pair is `Macaw.Units.Quantity.resolve/1`'s, so
   # its fault is the one an axis's measure reports.
   defp measure(name, %{type: :number, unit: unit, quantity: quantity}, faults) do
     reported? = Enum.any?(faults, &match?({[_, key], _} when key in [:unit, :quantity], &1))
@@ -849,7 +850,7 @@ defmodule Macaw.Data.Schema do
     do: "#{Unit.format_error(reason)} (spec/03 §1)"
 
   defp words({:unknown_quantity, quantity}),
-    do: "#{inspect(quantity)} is not a quantity: one of Macaw.Data.Quantity.all/0 (spec/03 §13)"
+    do: "#{inspect(quantity)} is not a quantity: one of Macaw.Units.Quantity.all/0 (spec/03 §13)"
 
   defp words({:quantity, quantity, code}),
     do: "unit #{inspect(code)} does not measure #{inspect(quantity)} (spec/03 §13)"

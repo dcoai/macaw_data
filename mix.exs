@@ -38,7 +38,7 @@ defmodule Macaw.Data.MixProject do
   # The application decides once, at start, whether the native kernels loaded (spec/04 §1.7).
   def application, do: [mod: {Macaw.Data.Application, []}, extra_applications: [:logger]]
 
-  # `test/support` holds the metresis parity table (spec/03), compiled in test only.
+  # `test/support` holds the tests' helpers, compiled in test only.
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]
 
@@ -68,9 +68,15 @@ defmodule Macaw.Data.MixProject do
       {:macaw_base,
        git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_base.git",
        ref: "3da126d35435f7a44625d5063780258964c8bec1"},
-      # UCUM codes read as the standard defines them (spec/03 §1); macaw's rules sit on top
-      # in Macaw.Data.Unit.
-      {:ucum, "~> 0.7.0"},
+      # Units as meaning (spec/03): UCUM codes, the currency extension, conversion and the
+      # fixed list of quantities, which schemas check and combined sources convert by; it
+      # brings ucum. Pinned to its main by commit, at macaw_units#2's merge, until the
+      # family's release (dco-tek/macaw/macaw#478 step 4). Its macaw_base pin is the one
+      # above. CI fetches it like macaw_base, and macaw_units' job token allowlist names this
+      # project. macaw_format (presentation) is no dependency: nothing here formats.
+      {:macaw_units,
+       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_units.git",
+       ref: "2ae8303da5545297c4af3cfee79cedf44f79a0a6"},
       # Optional readers at the table's edge (spec/01 §1.1): a host that has either gets
       # its tensors or `Table.Reader` sources read into a table; one that has neither never
       # fetches them.

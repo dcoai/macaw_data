@@ -9,7 +9,7 @@ defmodule Macaw.Data.ReadersImproperListsTest do
   """
   use ExUnit.Case, async: true
 
-  alias Macaw.Data.{Delivery, Derived, Error, Format, Operations, Parameter, Schema, Stack, Table}
+  alias Macaw.Data.{Delivery, Derived, Error, Operations, Parameter, Schema, Stack, Table}
   alias Macaw.Data.Source.{Description, Finish, Order, Push, Request}
 
   @moduletag :capture_log
@@ -273,37 +273,6 @@ defmodule Macaw.Data.ReadersImproperListsTest do
 
     assert raised(improper(input), fn fields ->
              answers(fn -> Derived.new(fields) end, fn -> Derived.new!(fields) end)
-           end) == []
-  end
-
-  @tag verifies: "data-errors-readers"
-  test "Format.parse/2, parse_time/2 and Format.Locale.new/1: their options, fields and names" do
-    locale = Format.Locale.english()
-
-    assert raised(improper(locale: locale), fn opts ->
-             answers(fn -> Format.parse(",.2f", opts) end, fn -> Format.parse!(",.2f", opts) end)
-
-             answers(fn -> Format.parse_time("%Y", opts) end, fn ->
-               Format.parse_time!("%Y", opts)
-             end)
-           end) == []
-
-    assert raised(improper(domain: [0, 1], precision: 2), fn opts ->
-             answers(fn -> Format.for_measure(%{unit: "By"}, opts) end, fn ->
-               Format.for_measure!(%{unit: "By"}, opts)
-             end)
-           end) == []
-
-    assert raised(improper(periods: ["a", "p"], months: locale.months), fn fields ->
-             answers(fn -> Format.Locale.new(fields) end, fn -> Format.Locale.new!(fields) end)
-           end) == []
-
-    assert raised(improper(grouping: [3, 2], currency: ["$", ""], decimal: "."), fn fields ->
-             answers(fn -> Format.Locale.new(fields) end, fn -> Format.Locale.new!(fields) end)
-           end) == []
-
-    assert raised(improper(%{grouping: [3, 2], currency: ["$", ""]}), fn fields ->
-             answers(fn -> Format.Locale.new(fields) end, fn -> Format.Locale.new!(fields) end)
            end) == []
   end
 

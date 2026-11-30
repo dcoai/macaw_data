@@ -82,7 +82,8 @@ defmodule Macaw.Data.Source.Combined do
 
   import Macaw.Data.Lists, only: [is_proper_list: 1]
 
-  alias Macaw.Data.{Delivery, Fault, Schema, Source, Table, Unit, Window}
+  alias Macaw.Data.{Delivery, Fault, Schema, Source, Table, Window}
+  alias Macaw.Units.Unit
   alias Macaw.Data.Source.{Description, Request}
   alias Macaw.Data.Source.Finish.Columns
   alias Macaw.Data.Table.Subset

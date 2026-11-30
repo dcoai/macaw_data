@@ -5,10 +5,10 @@
 #
 # - The package is `mix hex.build --unpack` of the working tree, or, with `--ref`, of
 #   `git archive REF` (its dependencies fetched first), as a release is checked. While a
-#   family dependency is pinned by git until the family's release (macaw_base,
-#   dco-tek/macaw/macaw#478), Hex refuses to build a package, so the package is the files
+#   family dependency is pinned by git until the family's release (macaw_base and
+#   macaw_units, dco-tek/macaw/macaw#478), Hex refuses to build a package, so the package is the files
 #   `package()` names, its exclude patterns applied, as Hex would unpack them; the adopter
-#   then fetches the git dependency as an adopter of the release would fetch it from Hex.
+#   then fetches the git dependencies as an adopter of the release would fetch it from Hex.
 # - The package must hold no `.Elixir*` file: Zigler writes `.Elixir.<Module>.zig` beside a
 #   module it compiles, and a package built from such a checkout would carry it.
 # - The adopter depends on the package by path and lists no zigler, so the native kernels

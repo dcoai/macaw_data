@@ -47,26 +47,6 @@
     reason: "new/3's twin: raises the faults new/3 answers, as Macaw.Data.Error"
   },
   %{
-    at: {Macaw.Data.Format, :parse!, 2},
-    class: :bang,
-    reason: "parse/2's twin: raises the faults parse/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Format, :for_measure!, 2},
-    class: :bang,
-    reason: "for_measure/2's twin: raises the faults for_measure/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Format, :parse_time!, 2},
-    class: :bang,
-    reason: "parse_time/2's twin: raises the faults parse_time/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Format.Locale, :new!, 1},
-    class: :bang,
-    reason: "new/1's twin: raises the faults new/1 answers, as Macaw.Data.Error"
-  },
-  %{
     at: {Macaw.Data.Table, :from!, 2},
     class: :bang,
     reason: "from/2's twin: raises the faults from/2 answers, as Macaw.Data.Error"
@@ -388,51 +368,6 @@
     reason: "transform/3's twin: raises the faults transform/3 answers, as Macaw.Data.Error"
   },
   %{
-    at: {Macaw.Data.Quantity, :additivity!, 2},
-    class: :bang,
-    reason: "additivity/2's twin: raises the faults additivity/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :base_unit!, 1},
-    class: :bang,
-    reason: "base_unit/1's twin: raises the faults base_unit/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :bounds!, 1},
-    class: :bang,
-    reason: "bounds/1's twin: raises the faults bounds/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :bounds!, 2},
-    class: :bang,
-    reason: "bounds/2's twin: raises the faults bounds/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :family!, 2},
-    class: :bang,
-    reason: "family/2's twin: raises the faults family/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :family!, 3},
-    class: :bang,
-    reason: "family/3's twin: raises the faults family/3 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :kind!, 1},
-    class: :bang,
-    reason: "kind/1's twin: raises the faults kind/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :label!, 1},
-    class: :bang,
-    reason: "label/1's twin: raises the faults label/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Quantity, :of_unit!, 1},
-    class: :bang,
-    reason: "of_unit/1's twin: raises the faults of_unit/1 answers, as Macaw.Data.Error"
-  },
-  %{
     at: {Macaw.Data.Schema, :new!, 1},
     class: :bang,
     reason: "new/1's twin: raises the faults new/1 answers, as Macaw.Data.Error"
@@ -527,40 +462,5 @@
     at: {Macaw.Data.Table, :time_columns!, 1},
     class: :bang,
     reason: "time_columns/1's twin: raises the faults time_columns/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :convert!, 3},
-    class: :bang,
-    reason: "convert/3's twin: raises the faults convert/3 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :convert!, 2},
-    class: :bang,
-    reason: "convert/2's twin: raises the reason convert/2 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :dimension!, 1},
-    class: :bang,
-    reason: "dimension/1's twin: raises the faults dimension/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :factor!, 1},
-    class: :bang,
-    reason: "factor/1's twin: raises the faults factor/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :kind!, 1},
-    class: :bang,
-    reason: "kind/1's twin: raises the faults kind/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :minor_units!, 1},
-    class: :bang,
-    reason: "minor_units/1's twin: raises the faults minor_units/1 answers, as Macaw.Data.Error"
-  },
-  %{
-    at: {Macaw.Data.Unit, :symbol!, 2},
-    class: :bang,
-    reason: "symbol/2's twin: raises the faults symbol/2 answers, as Macaw.Data.Error"
   }
 ]

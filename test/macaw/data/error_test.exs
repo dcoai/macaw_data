@@ -140,9 +140,13 @@ defmodule Macaw.Data.ErrorTest do
 
     @tag verifies: "data-errors-twins"
     test "a twin with words of its own keeps them, and the term rides along" do
-      error = assert_raise Error, fn -> Macaw.Data.Unit.dimension!("furlong") end
-      assert {:error, error.reason} == Macaw.Data.Unit.dimension("furlong")
-      assert Exception.message(error) == Macaw.Data.Unit.format_error(error.reason)
+      # Units moved to macaw_units, whose twins raise its own error (#469); a twin of this
+      # library with words of its own is a static source's.
+      error = assert_raise Error, fn -> Macaw.Data.Source.Static.new!(5) end
+      assert {:error, error.reason} == Macaw.Data.Source.Static.new(5)
+
+      assert Exception.message(error) ==
+               "not a static source: " <> Macaw.Data.Source.Static.format_error(error.reason)
     end
   end
 end
