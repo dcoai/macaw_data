@@ -424,10 +424,14 @@ defmodule Macaw.Data.Unit do
 
   @doc """
   A value in `from` written in `to` (spec/03 §6): `value × scale + offset` of
-  `conversion/2`, as a float — the scale and offset exact, and the arithmetic rounded
-  once for an integer value, as `{:ok, float}`; `{:error, reason}` for a pair
-  `conversion/2` refuses, and `{:error, :not_a_number}` for a value that is no number
+  `conversion/2`, as a float — the value, the scale and the offset exact, and the
+  arithmetic rounded once (`convert/2`), as `{:ok, float}`; `{:error, reason}` for a pair
+  `conversion/2` refuses, `{:error, :not_a_number}` for a value that is no number, and
+  `{:error, {:out_of_range, value, from, to}}` for an answer past what a float holds
   (spec/00 §5). `convert!/3` answers the float or raises.
+
+  To convert many values between one pair of codes, resolve the conversion once with
+  `conversion/2` and apply it to each with `convert/2`.
 
   ## Examples
 
@@ -443,11 +447,18 @@ defmodule Macaw.Data.Unit do
       iex> Macaw.Data.Unit.convert(1, "By", "s")
       {:error, {:dimension, "By", "s"}}
 
+      iex> Macaw.Data.Unit.convert(1.0e300, "Gm", "nm")
+      {:error, {:out_of_range, 1.0e300, "Gm", "nm"}}
+
   """
   @spec convert(number(), code(), code()) :: {:ok, float()} | {:error, term()}
   def convert(value, from, to) when is_number(value) do
-    with {:ok, {scale, offset}} <- conversion(from, to),
-         do: {:ok, apply_conversion(value, scale, offset)}
+    with {:ok, conversion} <- conversion(from, to) do
+      case convert(value, conversion) do
+        {:error, :out_of_range} -> {:error, {:out_of_range, value, from, to}}
+        answer -> answer
+      end
+    end
   end
 
   def convert(_value, _from, _to), do: {:error, :not_a_number}
@@ -456,6 +467,39 @@ defmodule Macaw.Data.Unit do
   @spec convert!(number(), code(), code()) :: float()
   def convert!(value, from, to) do
     case convert(value, from, to) do
+      {:ok, value} -> value
+      {:error, reason} -> raise error(reason)
+    end
+  end
+
+  @doc """
+  A value written by a conversion `conversion/2` resolved (spec/03 §6), without reading
+  the codes again: `value × scale + offset` as a float, the value, the scale and the
+  offset exact and the answer rounded once, by `Ucum.convert/2`. Answers `{:ok, float}`,
+  `{:error, :not_a_number}` for a value that is no number, `{:error, :out_of_range}` for
+  an answer past what a float holds, and `{:error, {:not_a_conversion, term}}` for a
+  conversion that is not `{scale, offset}` as `conversion/2` answers it. Nothing raises,
+  whatever the value's size. `convert!/2` answers the float or raises.
+
+  ## Examples
+
+      iex> {:ok, conversion} = Macaw.Data.Unit.conversion("km/h", "m/s")
+      iex> Macaw.Data.Unit.convert(72, conversion)
+      {:ok, 20.0}
+
+      iex> {:ok, conversion} = Macaw.Data.Unit.conversion("Gm", "nm")
+      iex> Macaw.Data.Unit.convert(1.0e300, conversion)
+      {:error, :out_of_range}
+
+  """
+  @spec convert(number(), {exact(), {integer(), pos_integer()}}) ::
+          {:ok, float()} | {:error, :not_a_number | :out_of_range | {:not_a_conversion, term()}}
+  def convert(value, conversion), do: Ucum.convert(value, conversion)
+
+  @doc "As `convert/2`, the float alone, raising `Macaw.Data.Error` in `format_error/1`'s words."
+  @spec convert!(number(), {exact(), {integer(), pos_integer()}}) :: float()
+  def convert!(value, conversion) do
+    case convert(value, conversion) do
       {:ok, value} -> value
       {:error, reason} -> raise error(reason)
     end
@@ -787,15 +831,6 @@ defmodule Macaw.Data.Unit do
       true -> :linear
     end
   end
-
-  # One rounding for an integer value and a rational scale; a float rounds as it goes.
-  defp apply_conversion(value, {n, d}, {on, od}) when is_integer(value),
-    do: (value * n * od + on * d) / (d * od)
-
-  defp apply_conversion(value, {n, d}, {on, od}), do: value * n / d + on / od
-
-  defp apply_conversion(value, {n, d, k}, {0, 1}),
-    do: value * n / d * :math.pow(:math.pi(), k)
 
   # -- symbols ------------------------------------------------------------------------
 

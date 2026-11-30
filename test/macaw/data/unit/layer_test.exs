@@ -3,6 +3,7 @@ defmodule Macaw.Data.Unit.LayerTest do
   # macaw_data#442, #444): what `ucum` answers as the standard does and macaw answers its own
   # way, and what macaw takes from `ucum` unchanged.
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   alias Macaw.Data.Unit
 
@@ -76,6 +77,47 @@ defmodule Macaw.Data.Unit.LayerTest do
       assert Unit.factor!("By9999/bit9999") == {Integer.pow(8, 9999), 1}
       assert Unit.conversion("m999999", "km999999") == {:error, {:too_large, "km999999"}}
       assert Unit.format_error({:too_large, "km999999"}) =~ "km999999"
+    end
+  end
+
+  describe "a resolved conversion" do
+    @pairs [{"Gm", "nm"}, {"nm", "Gm"}, {"km/h", "m/s"}, {"Cel", "[degF]"}, {"deg", "rad"}]
+
+    @tag verifies: "units-convert-resolved"
+    property "a value past a float's range is an error value, never a raise" do
+      check all(
+              {from, to} <- member_of(@pairs),
+              value <-
+                one_of([
+                  float(),
+                  map(integer(250..400), &Integer.pow(10, &1)),
+                  map(integer(250..400), &(-Integer.pow(10, &1)))
+                ])
+            ) do
+        {:ok, conversion} = Unit.conversion(from, to)
+
+        case Unit.convert(value, from, to) do
+          {:ok, float} ->
+            assert is_float(float)
+            assert Unit.convert(value, conversion) == {:ok, float}
+
+          {:error, reason} ->
+            assert reason == {:out_of_range, value, from, to}
+            assert Unit.convert(value, conversion) == {:error, :out_of_range}
+        end
+      end
+    end
+
+    @tag verifies: "units-convert-resolved"
+    test "a resolved conversion answers convert/3's floats, and refuses what it is not" do
+      {:ok, conversion} = Unit.conversion("km/h", "m/s")
+      assert Unit.convert(72, conversion) == Unit.convert(72, "km/h", "m/s")
+      assert Unit.convert!(72, conversion) == 20.0
+      assert Unit.convert(1.0e300, "Gm", "nm") == {:error, {:out_of_range, 1.0e300, "Gm", "nm"}}
+      assert Unit.convert(:one, conversion) == {:error, :not_a_number}
+      assert Unit.convert(1, {:x, 1}) == {:error, {:not_a_conversion, {:x, 1}}}
+      {:ok, giga} = Unit.conversion("Gm", "nm")
+      assert_raise Macaw.Data.Error, fn -> Unit.convert!(1.0e300, giga) end
     end
   end
 

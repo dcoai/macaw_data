@@ -8,6 +8,7 @@ defmodule Macaw.Data.SourceCombinedTest do
 
   alias Macaw.Data.{Delivery, Schema, Source, Table, Window}
   alias Macaw.Data.Source.{Combined, Conformance, Description, Push, Request, Signal}
+  alias Macaw.Data.Test.Trace
 
   doctest Combined
 
@@ -394,6 +395,35 @@ defmodule Macaw.Data.SourceCombinedTest do
       do: timed(@telemetry, 60..120, :t, &%{t: at(&1), value: &1 * 1.0, panel: "a"}, supports)
 
     defp history(schema, row), do: timed(schema, 0..120, "t", row)
+
+    @tag verifies: "units-convert-resolved"
+    test "a later part's column converts by one resolution, however many rows it has" do
+      resolutions = fn live, history ->
+        seconds =
+          Schema.new!(%{
+            "t" => %{type: :time},
+            "value" => %{type: :number, unit: "s"},
+            "panel" => %{type: :category}
+          })
+
+        first = timed(@telemetry, live, :t, &%{t: at(&1), value: &1 * 1.0, panel: "a"})
+
+        rest =
+          timed(seconds, history, "t", &%{"t" => at(&1), "value" => &1 / 1000, "panel" => "a"})
+
+        combined = Combined.new!([first, rest])
+        window = [at(history.first), at(live.last)]
+
+        calls = Trace.calls({Ucum, :conversion, 2}, fn -> fetch(combined, window) end)
+        {:ok, delivery} = fetch(combined, window)
+        {length(calls), length(column(delivery, :value))}
+      end
+
+      {few, few_rows} = resolutions.(60..120, 0..120)
+      {many, many_rows} = resolutions.(1_200..1_260, 0..1_260)
+      assert many_rows > 10 * few_rows
+      assert few == many
+    end
 
     @tag verifies: "combined-schema"
     test "a telemetry and a store's history combine, every row in the first's names" do

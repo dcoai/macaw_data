@@ -559,6 +559,11 @@
     reason: "convert/3's twin: raises the faults convert/3 answers, as Macaw.Data.Error"
   },
   %{
+    at: {Macaw.Data.Unit, :convert!, 2},
+    class: :bang,
+    reason: "convert/2's twin: raises the reason convert/2 answers, as Macaw.Data.Error"
+  },
+  %{
     at: {Macaw.Data.Unit, :dimension!, 1},
     class: :bang,
     reason: "dimension/1's twin: raises the faults dimension/1 answers, as Macaw.Data.Error"

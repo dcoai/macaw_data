@@ -290,18 +290,22 @@ defmodule Macaw.Data.Source.Combined do
 
     window =
       case Map.fetch!(columns, to_string(time)) do
-        {_name, {from, to}} -> {{to, from}, {from, to}}
+        {_name, {from, to, _conversion} = to_ours} -> {resolved(to, from), to_ours}
         {_name, nil} -> nil
       end
 
     %{columns: columns, only_theirs: only_theirs, window: window}
   end
 
-  # `{from, to}` when a number field's units differ; compatibility made sure they convert.
+  # `{from, to, conversion}` when a number field's units differ, the conversion resolved
+  # once for every value of the column (macaw_data#452); compatibility made sure they
+  # convert, and a pair that still does not is each value's refusal.
   defp conversion(%{type: :number, unit: to}, {:ok, %{unit: from}}) when from != to,
-    do: {from, to}
+    do: resolved(from, to)
 
   defp conversion(_ours, _theirs), do: nil
+
+  defp resolved(from, to), do: {from, to, Unit.conversion(from, to)}
 
   @impl Macaw.Data.Source
   def fetch(%__MODULE__{parts: parts}, %Request{} = request) do
@@ -492,7 +496,16 @@ defmodule Macaw.Data.Source.Combined do
   defp spelled(key) when is_atom(key), do: Atom.to_string(key)
   defp spelled(key), do: key
 
-  defp value(v, {from, to}) when is_number(v), do: Unit.convert(v, from, to)
+  # A value in the first part's units, by the column's resolved conversion; past a float's
+  # range it is convert/3's refusal, named by the codes.
+  defp value(v, {from, to, {:ok, conversion}}) when is_number(v) do
+    case Unit.convert(v, conversion) do
+      {:ok, v} -> {:ok, v}
+      {:error, :out_of_range} -> {:error, {:out_of_range, v, from, to}}
+    end
+  end
+
+  defp value(v, {_from, _to, {:error, reason}}) when is_number(v), do: {:error, reason}
   defp value(v, _units), do: {:ok, v}
 
   # The freshest part keeps its own end; every later part is strictly before what the
