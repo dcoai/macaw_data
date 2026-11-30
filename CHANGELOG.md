@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A measure's default format resolves its unit once** (#459, #458, spec/05 §6, spec/03 §6). `Macaw.Data.Format.for_measure/2` keeps each conversion and suffix it writes by, resolved with `Macaw.Data.Unit.conversion/2`, so `Macaw.Data.Format.measure/2` applies a conversion with `Macaw.Data.Unit.convert/2` and reads no unit code per value. Since `ucum` (0.20.0) each read cost more, which put one value at 1,185 reductions for 4.5 `ms`, 6,386 for 1,500,000 `By` and 70 for 42 `%`. It is now 135, 349 and 70, against 444, 2,515 and 70 before `ucum` (2026-11-30, Elixir path). `Macaw.Data.Quantity.bounds/2` resolves one conversion for both bounds: 927 reductions for `:ratio` in `%`, from 1,440. A cost test pins these, and `Macaw.Data.Unit.parse/1` (303 for `ms`, from 115, nearly all `Ucum.parse/1`'s) and `Macaw.Data.Unit.symbol/2` (379, from 173).
+
 - **The readers' building blocks are public** (#453, #449, spec/01 §1.2, §1.11 and §10.4). These are what a reader of a document builds a schema or a static source from. Making them public lets the readers move to macaw (dco-tek/macaw/macaw#478 decision 2) without a call changing:
   - `Macaw.Data.Schema.spell/1` and `Macaw.Data.Schema.vocabularies/0`;
   - `Macaw.Data.Source.Static.assemble/3`, a source from its parts with a `captured:` option. It answers faults for parts that are none, never raising;

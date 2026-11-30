@@ -4,8 +4,12 @@ defmodule Macaw.Data.Format.Measure do
   format given, built by `Macaw.Data.Format.for_measure/2` and written by
   `Macaw.Data.Format.measure/2`.
 
-  It is data: the resolved measure, the way its values are written (`kind`), and the
-  d3 formats it writes their numbers with, each a `Macaw.Data.Format`.
+  It is data: the resolved measure, the way its values are written (`kind`), the d3
+  formats it writes their numbers with, each a `Macaw.Data.Format`, and what its unit
+  resolves to (`units`): each conversion it writes values by, resolved once with
+  `Macaw.Data.Unit.conversion/2`, and each suffix it writes, so that writing a value
+  applies a conversion with `Macaw.Data.Unit.convert/2` and reads no unit code
+  (spec/03 §6, macaw_data#459).
 
       iex> {:ok, bytes} = Macaw.Data.Format.for_measure(%{unit: "By"})
       iex> {bytes.kind, Macaw.Data.Format.measure(bytes, 1_500_000)}
@@ -26,13 +30,38 @@ defmodule Macaw.Data.Format.Measure do
             format: nil,
             fixed: nil,
             locale: %Locale{},
-            currency: nil
+            currency: nil,
+            units: %{}
 
   @typedoc "How a measure's values are written (spec/05 §6's table)."
   @type kind :: :duration | :currency | :ratio | :count | :quantity | :unit | :number
 
   @typedoc "A number's notation with no measure; `:fixed` is a precision given alone."
   @type notation :: :auto | :plain | :grouped | :si | {:si, 3..24} | :fixed
+
+  @typedoc """
+  A conversion `Macaw.Data.Unit.conversion/2` resolved, or `nil` for a value written as
+  it is: the unit is the one written, or none, or the pair does not convert.
+  """
+  @type conversion :: {Unit.exact(), {integer(), pos_integer()}} | nil
+
+  @typedoc "A unit a value is written in: the conversion into it and its suffix."
+  @type display :: {conversion(), String.t()}
+
+  @typedoc """
+  What the measure's unit resolves to, once, for its kind: `:suffix` the unit's own
+  suffix; `:seconds` a duration's conversion to `s`; `:percent` and `:one` a ratio's to
+  `%` and to `1`; `:display` a quantity's units, `{:one, display}` for a unit written in
+  one unit whatever the magnitude, else `{:ladder, members, zero}`, its family's members
+  smallest first and the one zero is written in.
+  """
+  @type units :: %{
+          optional(:suffix) => String.t(),
+          optional(:seconds) => conversion(),
+          optional(:percent) => conversion(),
+          optional(:one) => conversion(),
+          optional(:display) => {:one, display()} | {:ladder, [display(), ...], display()}
+        }
 
   @type t :: %__MODULE__{
           measure: %{unit: Unit.code() | nil, quantity: Quantity.t() | nil},
@@ -44,7 +73,8 @@ defmodule Macaw.Data.Format.Measure do
           format: Format.t() | nil,
           fixed: Format.t(),
           locale: Locale.t(),
-          currency: %{code: String.t(), symbol: String.t() | nil, amount: Format.t()} | nil
+          currency: %{code: String.t(), symbol: String.t() | nil, amount: Format.t()} | nil,
+          units: units()
         }
 
   @prefixes [{24, "Y"}, {21, "Z"}, {18, "E"}, {15, "P"}, {12, "T"}, {9, "G"}, {6, "M"}, {3, "k"}]
@@ -128,9 +158,27 @@ defmodule Macaw.Data.Format.Measure do
       format: format,
       fixed: fixed(kind, precision, locale),
       locale: locale,
-      currency: currency(kind, measure, opts[:precision], locale)
+      currency: currency(kind, measure, opts[:precision], locale),
+      units: units(kind, measure, opts[:system])
     }
   end
+
+  # The conversions and suffixes a kind writes its values with, resolved once here so
+  # that no value reads a unit code (macaw_data#459).
+  defp units(:duration, %{unit: unit}, _system),
+    do: %{seconds: conversion(unit, "s"), suffix: suffix(unit)}
+
+  defp units(:currency, _measure, _system), do: %{}
+
+  defp units(:ratio, %{unit: unit}, _system),
+    do: %{percent: conversion(unit, "%"), one: conversion(unit, "1"), suffix: suffix(unit)}
+
+  defp units(:count, %{unit: unit}, _system), do: %{suffix: suffix(unit)}
+
+  defp units(:quantity, %{unit: unit} = measure, system),
+    do: %{suffix: suffix(unit), display: display_units(measure, system)}
+
+  defp units(_unit_or_number, %{unit: unit}, _system), do: %{suffix: suffix(unit)}
 
   # A count's integers grouped; every other number to the precision.
   defp fixed(:count, _precision, locale), do: Format.parse!(",d", locale: locale)
@@ -187,15 +235,15 @@ defmodule Macaw.Data.Format.Measure do
   # `p` it writes whole.
   defp written(%{format: %Format{} = d3, kind: :currency}, value), do: Format.number(d3, value)
 
-  defp written(%{format: %Format{type: type} = d3, kind: :ratio, measure: m}, value)
+  defp written(%{format: %Format{type: type} = d3, kind: :ratio, units: units}, value)
        when type in ["%", "p"],
-       do: Format.number(d3, convert(value, m.unit, "1"))
+       do: Format.number(d3, convert(value, units.one))
 
-  defp written(%{format: %Format{} = d3, measure: m}, value),
-    do: Format.number(d3, value) <> suffix(m.unit)
+  defp written(%{format: %Format{} = d3, units: units}, value),
+    do: Format.number(d3, value) <> units.suffix
 
-  defp written(%{kind: :duration, measure: m} = format, value) do
-    seconds = convert(value, m.unit, "s")
+  defp written(%{kind: :duration, units: units} = format, value) do
+    seconds = convert(value, units.seconds)
 
     case format.style do
       :compound -> compound(seconds, format.precision)
@@ -213,18 +261,18 @@ defmodule Macaw.Data.Format.Measure do
     end
   end
 
-  defp written(%{kind: :ratio, measure: m, fixed: fixed}, value),
-    do: Format.number(fixed, convert(value, m.unit, "%")) <> "%"
+  defp written(%{kind: :ratio, units: units, fixed: fixed}, value),
+    do: Format.number(fixed, convert(value, units.percent)) <> "%"
 
   defp written(%{kind: :count, fixed: integers}, value), do: Format.number(integers, value)
 
-  defp written(%{kind: :quantity, measure: m} = format, value) do
-    display = display_unit(m, format.system, abs(value))
-    Format.number(format.fixed, convert(value, m.unit, display)) <> suffix(display)
+  defp written(%{kind: :quantity, units: units, fixed: fixed}, value) do
+    {conversion, suffix} = display(units.display, abs(value))
+    Format.number(fixed, convert(value, conversion)) <> suffix
   end
 
-  defp written(%{kind: :unit, measure: m, fixed: fixed}, value),
-    do: Format.number(fixed, value) <> suffix(m.unit)
+  defp written(%{kind: :unit, units: units, fixed: fixed}, value),
+    do: Format.number(fixed, value) <> units.suffix
 
   defp written(%{kind: :number, notation: :fixed, fixed: fixed}, value),
     do: Format.number(fixed, value)
@@ -237,12 +285,23 @@ defmodule Macaw.Data.Format.Measure do
 
   defp zero_amount?(amount), do: not String.match?(amount, ~r/[1-9]/)
 
-  # A value in another unit of its dimension; as it is, should the pair not convert.
-  defp convert(value, unit, unit), do: value
-  defp convert(value, nil, _to), do: value
+  # The conversion from a unit to another of its dimension, resolved once; `nil`, the
+  # value as it is, for the same unit, no unit, or a pair that does not convert.
+  defp conversion(unit, unit), do: nil
+  defp conversion(nil, _to), do: nil
 
-  defp convert(value, from, to) do
-    case Unit.convert(value, from, to) do
+  defp conversion(from, to) do
+    case Unit.conversion(from, to) do
+      {:ok, conversion} -> conversion
+      {:error, _reason} -> nil
+    end
+  end
+
+  # A value by a resolved conversion, reading no code; as it is, should it not convert.
+  defp convert(value, nil), do: value
+
+  defp convert(value, conversion) do
+    case Unit.convert(value, conversion) do
       {:ok, converted} -> converted
       {:error, _reason} -> value
     end
@@ -265,33 +324,44 @@ defmodule Macaw.Data.Format.Measure do
 
   # -- the display unit ----------------------------------------------------------------
 
-  # The member of the system's family the magnitude fills to at least 1, else the
-  # smallest; a family of one is that member; no family, or a unit with no factor in its
-  # own, keeps the unit; zero keeps a unit of the family, else takes the member nearest.
-  defp display_unit(%{quantity: quantity, unit: unit}, system, magnitude) do
+  # The units a quantity is written in, resolved once: a family of one is that member;
+  # no family, or a unit with no factor in its own, keeps the unit; a family of several
+  # is a ladder the magnitude climbs, zero keeping a unit of the family, else taking the
+  # member nearest.
+  defp display_units(%{quantity: quantity, unit: unit}, system) do
     case Quantity.family(quantity, unit, system) do
-      {:ok, []} -> unit
-      {:ok, [member]} -> member
-      {:ok, family} -> choose(family, quantity, unit, system, magnitude)
-      {:error, _reason} -> unit
+      {:ok, []} -> {:one, display_unit(unit, unit)}
+      {:ok, [member]} -> {:one, display_unit(unit, member)}
+      {:ok, family} -> ladder(family, quantity, unit, system)
+      {:error, _reason} -> {:one, display_unit(unit, unit)}
     end
   end
 
-  defp choose(family, quantity, unit, system, magnitude) do
-    cond do
-      Unit.factor(unit) == {:ok, nil} -> unit
-      magnitude != 0 -> fit(family, magnitude, unit)
-      own_family?(quantity, unit, system, family) -> unit
-      true -> Enum.min_by(family, &abs(:math.log10(convert(1, unit, &1))))
+  defp ladder(family, quantity, unit, system) do
+    if Unit.factor(unit) == {:ok, nil} do
+      {:one, display_unit(unit, unit)}
+    else
+      zero =
+        if own_family?(quantity, unit, system, family),
+          do: unit,
+          else: Enum.min_by(family, &abs(:math.log10(convert(1, conversion(unit, &1)))))
+
+      {:ladder, Enum.map(family, &display_unit(unit, &1)), display_unit(unit, zero)}
     end
   end
+
+  defp display_unit(unit, member), do: {conversion(unit, member), suffix(member)}
 
   defp own_family?(quantity, unit, system, family),
     do: system == :as_posted or Quantity.family(quantity, unit, :as_posted) == {:ok, family}
 
-  defp fit([smallest | _] = family, magnitude, unit) do
-    family
-    |> Enum.filter(&(convert(magnitude, unit, &1) >= 1))
+  # The member of the ladder the magnitude fills to at least 1, else the smallest.
+  defp display({:one, display}, _magnitude), do: display
+  defp display({:ladder, _members, zero}, magnitude) when magnitude == 0, do: zero
+
+  defp display({:ladder, [smallest | _] = members, _zero}, magnitude) do
+    members
+    |> Enum.filter(fn {conversion, _suffix} -> convert(magnitude, conversion) >= 1 end)
     |> List.last(smallest)
   end
 

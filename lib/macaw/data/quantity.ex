@@ -201,11 +201,13 @@ defmodule Macaw.Data.Quantity do
   def bounds(quantity, unit) do
     with {:ok, %{bounds: {min, max}, base: base}} <- facts(quantity),
          {:ok, factor} <- if(base == nil or base == unit, do: {:ok, nil}, else: Unit.factor(unit)) do
-      if base == nil or base == unit or factor == nil do
+      if base == nil or base == unit or factor == nil or {min, max} == {nil, nil} do
         {:ok, {min, max}}
       else
-        with {:ok, low} <- bound(min, base, unit),
-             {:ok, high} <- bound(max, base, unit),
+        # One conversion, resolved once for both bounds (macaw_data#459).
+        with {:ok, conversion} <- Unit.conversion(base, unit),
+             {:ok, low} <- bound(min, conversion, base, unit),
+             {:ok, high} <- bound(max, conversion, base, unit),
              do: {:ok, {low, high}}
       end
     end
@@ -591,8 +593,14 @@ defmodule Macaw.Data.Quantity do
 
   defp atom?(unit, atom), do: unit |> components() |> Enum.any?(&(&1.atom == atom))
 
-  defp bound(nil, _base, _unit), do: {:ok, nil}
-  defp bound(value, base, unit), do: Unit.convert(value, base, unit)
+  defp bound(nil, _conversion, _base, _unit), do: {:ok, nil}
+
+  defp bound(value, conversion, base, unit) do
+    case Unit.convert(value, conversion) do
+      {:error, :out_of_range} -> {:error, {:out_of_range, value, base, unit}}
+      answer -> answer
+    end
+  end
 
   defp components(unit) do
     {:ok, components} = Unit.parse(unit)
