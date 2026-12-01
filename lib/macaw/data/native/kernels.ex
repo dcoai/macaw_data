@@ -33,7 +33,7 @@ defmodule Macaw.Data.Native.Kernels.Build do
     {:take_bits, :take_bits_dirty, 2},
     {:extremes, :extremes_dirty, 5}
   ]
-  @ported %{zig: Enum.map(@kernels, &elem(&1, 0)), rust: [:extremes]}
+  @ported %{zig: Enum.map(@kernels, &elem(&1, 0)), rust: [:extremes, :ladder]}
 
   @sources if(@backend == :rust,
              do: Path.join([Toolchain.crate(), "src", "*.rs"]),
@@ -196,6 +196,14 @@ case {Build.backend(), Build.decision()} do
       def extremes_dirty(_form, _data, _validity, _first, _count),
         do: :erlang.nif_error(:not_loaded)
 
+      @doc false
+      def ladder(_xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
+        do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def ladder_dirty(_xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
+        do: :erlang.nif_error(:not_loaded)
+
       # A kernel not yet ported (`Build.ported/0`) is a function here, on either scheduler,
       # that answers `:fallback`, as a kernel does where the Elixir path answers: its step
       # runs the Elixir path, and no caller changes. The atom is read back from its external
@@ -216,6 +224,15 @@ case {Build.backend(), Build.decision()} do
       if Build.probes?() do
         @doc false
         def panic_probe(_n), do: :erlang.nif_error(:not_loaded)
+
+        # The allocation and timing probes of the kernels that have them (probes.rs).
+        @doc false
+        def ladder_probe(_fail_at, _xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def ladder_timed(_xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
+          do: :erlang.nif_error(:not_loaded)
       end
     end
 

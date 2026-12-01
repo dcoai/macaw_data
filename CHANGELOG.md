@@ -38,6 +38,8 @@
 
 ### Changes
 
+- **The Rust kernels port `ladder`, the ladder partial, and the buffers it grows** (#478, #476, spec/04 §1.7, §4.5.1). The Rust build now runs the ladder partial natively, normal and dirty, byte for byte the packed piece the Zig kernel and the Elixir walk write, with its allocation and timing probes; its parity, fault, allocation and 1 ms tests run against it in CI's `test-rust`. Nothing changes for an adopter: Zig stays the shipped backend.
+
 - **The native kernels start their move to Rust: a crate built through Rustler beside the Zig kernels, `extremes` ported** (#477, #476, spec/04 §1.7, spec/00 §3). Nothing changes for an adopter: Zig stays the kernels' backend, and `Macaw.Data.Native`'s interface is the same. This project's build can select the Rust kernels (`native_backend: :rust`, from `MACAW_DATA_NATIVE_BACKEND`) so the suite runs against them; a kernel not yet ported answers `:fallback` and its step runs the Elixir path. The crate is safe Rust with overflow checks on, and a panic in it raises `:nif_panicked` in the caller rather than answering. `rustler` is a new optional build-time dependency, like `zigler`; `native: :required` fails a Rust build without its toolchain as it fails a Zig one. CI builds the crate on a pinned Rust (`rust-lint`) and runs the suite against it (`test-rust`). The Zig kernels go once every kernel is ported (#482), and the two never ship side by side.
 
 - **`Macaw.Data.Manager.Supervisor.child/2` names `:tables` and `:budget` as documented** (#465, #464, dco-tek/macaw/macaw_live#138, spec/01 §6.4.6): `<name>.Tables` and `<name>.Budget`, where an alias in the module expanded them to `<name>.Macaw.Data.Manager.Tables` and `<name>.Macaw.Data.Manager.Budget`. A doctest holds every child's name.

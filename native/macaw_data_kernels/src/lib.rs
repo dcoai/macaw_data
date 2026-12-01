@@ -11,16 +11,21 @@
 //! path's does.
 //!
 //! This file is the NIFs' surface alone; each family lives in its own file:
-//! - `buffers.rs`: binaries in place, bitmaps, little-endian reads, the answers' faults;
+//! - `buffers.rs`: binaries in place, bitmaps, little-endian reads, the answers' faults,
+//!   growing lists counted by the call's allocations, the one fresh binary;
+//! - `ladder.rs`: the ladder partial (spec/04 §4.5.1);
 //! - `extremes.rs`: a column's first least and greatest slot (spec/02 §2.2);
 //! - `probes.rs`: the suite's probes, built only with the `probes` feature.
 
 mod buffers;
 mod extremes;
+mod ladder;
 #[cfg(feature = "probes")]
 mod probes;
 
 use rustler::{Env, Term};
+
+use buffers::{Allocs, answer};
 
 /// The CRC-32 of `src/*.rs` in name order, computed by `build.rs` when the crate builds.
 mod sources {
@@ -68,6 +73,74 @@ fn extremes_dirty<'a>(
     count: usize,
 ) -> Term<'a> {
     extremes::extremes(env, form, data, validity, first, count)
+}
+
+/// A view's piece of the ladder partial (`ladder.rs`).
+#[rustler::nif(name = "ladder")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the NIF's arguments, as the Zig kernel takes them"
+)]
+fn ladder_normal<'a>(
+    env: Env<'a>,
+    xform: u8,
+    xdata: Term<'a>,
+    xvalid: Term<'a>,
+    yform: u8,
+    ydata: Term<'a>,
+    yvalid: Term<'a>,
+    first: usize,
+    count: usize,
+    kind: u8,
+    k: i64,
+) -> Term<'a> {
+    let args = ladder::Args {
+        xform,
+        xdata,
+        xvalid,
+        yform,
+        ydata,
+        yvalid,
+        first,
+        count,
+        kind,
+        k,
+    };
+    answer(env, ladder::ladder(env, &args, &Allocs::new(0)))
+}
+
+/// `ladder` on a dirty CPU scheduler.
+#[rustler::nif(name = "ladder_dirty", schedule = "DirtyCpu")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the NIF's arguments, as the Zig kernel takes them"
+)]
+fn ladder_dirty<'a>(
+    env: Env<'a>,
+    xform: u8,
+    xdata: Term<'a>,
+    xvalid: Term<'a>,
+    yform: u8,
+    ydata: Term<'a>,
+    yvalid: Term<'a>,
+    first: usize,
+    count: usize,
+    kind: u8,
+    k: i64,
+) -> Term<'a> {
+    let args = ladder::Args {
+        xform,
+        xdata,
+        xvalid,
+        yform,
+        ydata,
+        yvalid,
+        first,
+        count,
+        kind,
+        k,
+    };
+    answer(env, ladder::ladder(env, &args, &Allocs::new(0)))
 }
 
 rustler::init!("Elixir.Macaw.Data.Native.Kernels");

@@ -20,10 +20,12 @@ crate-type = ["cdylib"]
 # The suite's probes (spec/04 §1.7): built only under `config :macaw_data, native_probes:
 # true`, this project's test configuration, as the Zig kernels' are, so an adopter's build
 # exports none.
-probes = []
+probes = ["dep:nix"]
 
 [dependencies]
 rustler = "0.38.0"
+# The timing probes read the thread's CPU clock through nix's safe wrapper; probes only.
+nix = { version = "0.32.0", default-features = false, features = ["time"], optional = true }
 
 # No `unsafe` of this crate's own: Rustler's generated glue is the only unsafe code linked.
 [lints.rust]

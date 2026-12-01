@@ -1,6 +1,9 @@
-//! The buffers a kernel reads, in place, and the faults it answers.
+//! The buffers a kernel reads, in place, the faults it answers, the memory it grows and
+//! the one binary it answers.
 
-use rustler::{Binary, Encoder, Env, Term};
+use std::cell::Cell;
+
+use rustler::{Binary, Encoder, Env, OwnedBinary, Term};
 
 rustler::atoms! {
     fallback,
@@ -28,10 +31,6 @@ pub enum Fault {
     )]
     NotAPiece,
     UnknownForm,
-    #[allow(
-        dead_code,
-        reason = "answered by the kernels that allocate, ported in #478-#480"
-    )]
     OutOfMemory,
 }
 
@@ -116,9 +115,157 @@ impl Slot for i32 {
     }
 }
 
+/// One kernel call's allocations (spec/04 §1.7, macaw_data#101): how many were asked for, how
+/// many blocks are live, and which one fails (the `fail_at`th, `0` none). A kernel is handed
+/// one, `Allocs::new(0)` for every call but a probe's (`probes.rs`), so its allocations are
+/// counted and any one can be failed, with no state outside the call.
+#[derive(Debug, Default)]
+pub struct Allocs {
+    fail_at: usize,
+    calls: Cell<usize>,
+    live: Cell<isize>,
+}
+
+impl Allocs {
+    /// The allocations of a call that fails its `fail_at`th, `0` none.
+    pub fn new(fail_at: usize) -> Self {
+        Self {
+            fail_at,
+            ..Self::default()
+        }
+    }
+
+    /// How many allocations the call asked for.
+    #[cfg_attr(
+        not(feature = "probes"),
+        allow(dead_code, reason = "read by the probes")
+    )]
+    pub fn calls(&self) -> usize {
+        self.calls.get()
+    }
+
+    /// How many blocks are still held: 0 on every return.
+    #[cfg_attr(
+        not(feature = "probes"),
+        allow(dead_code, reason = "read by the probes")
+    )]
+    pub fn live(&self) -> isize {
+        self.live.get()
+    }
+
+    /// An allocation asked for: `OutOfMemory` when it is the one to fail.
+    fn ask(&self) -> Result<(), Fault> {
+        let n = self.calls.get() + 1;
+        self.calls.set(n);
+        if n == self.fail_at {
+            Err(Fault::OutOfMemory)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A growing list of `T`, doubled as it fills, so its cost follows what it holds, not the
+/// rows read. Its first block and each growth are allocations of the call's `Allocs`, each
+/// fallible (`Vec::try_reserve_exact`), so memory it can't get is `OutOfMemory`, answered by
+/// the Elixir path, never an abort. Its block is freed when it drops, on every return.
+pub struct Grow<'c, T> {
+    items: Vec<T>,
+    allocs: &'c Allocs,
+}
+
+impl<'c, T> Grow<'c, T> {
+    /// A list with room for `cap` items, one block.
+    pub fn new(cap: usize, allocs: &'c Allocs) -> Result<Self, Fault> {
+        allocs.ask()?;
+        let mut items = Vec::new();
+        items
+            .try_reserve_exact(cap)
+            .map_err(|_| Fault::OutOfMemory)?;
+        allocs.live.set(allocs.live.get() + 1);
+        Ok(Self { items, allocs })
+    }
+
+    /// `value` pushed, the block doubled first where it is full.
+    pub fn push(&mut self, value: T) -> Result<(), Fault> {
+        if self.items.len() == self.items.capacity() {
+            self.allocs.ask()?;
+            let more = self.items.capacity().max(1);
+            self.items
+                .try_reserve_exact(more)
+                .map_err(|_| Fault::OutOfMemory)?;
+        }
+        self.items.push(value);
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The list cut to its first `len` items; never grows it.
+    pub fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        &self.items
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+}
+
+impl<T> Drop for Grow<'_, T> {
+    fn drop(&mut self) {
+        self.allocs.live.set(self.allocs.live.get() - 1);
+    }
+}
+
+/// The one fresh binary a kernel answers, `size` bytes, filled by `fill`: off the process
+/// heap past 64 bytes, and no term built for what it holds. A binary the runtime can't give
+/// is `OutOfMemory`.
+pub fn fresh(env: Env<'_>, size: usize, fill: impl FnOnce(&mut [u8])) -> Result<Term<'_>, Fault> {
+    let mut owned = OwnedBinary::new(size).ok_or(Fault::OutOfMemory)?;
+    fill(owned.as_mut_slice());
+    Ok(owned.release(env).encode(env))
+}
+
+/// `bytes` written little-endian into `out` at `at`.
+#[inline]
+pub fn put(out: &mut [u8], at: usize, bytes: &[u8]) {
+    out[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grow_counts_its_blocks_and_fails_the_one_asked() {
+        let allocs = Allocs::new(0);
+        {
+            let mut grow = Grow::new(1, &allocs).unwrap();
+            for i in 0..5 {
+                grow.push(i).unwrap();
+            }
+            assert_eq!(grow.as_slice(), &[0, 1, 2, 3, 4]);
+            assert_eq!(allocs.live(), 1);
+        }
+        // One block, then 1 → 2 → 4 → 8: three growths.
+        assert_eq!((allocs.calls(), allocs.live()), (4, 0));
+
+        for fail_at in 1..=4 {
+            let allocs = Allocs::new(fail_at);
+            let result = Grow::new(1, &allocs).and_then(|mut grow| {
+                (0..5).try_for_each(|i| grow.push(i))?;
+                Ok(grow.len())
+            });
+            assert_eq!(result, Err(Fault::OutOfMemory));
+            assert_eq!((allocs.calls(), allocs.live()), (fail_at, 0));
+        }
+    }
 
     #[test]
     fn bits_are_lsb_first() {
