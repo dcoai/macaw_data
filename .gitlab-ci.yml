@@ -165,8 +165,10 @@ test:
     # A warning in a test file fails the job too (#37), as the compile's does for lib/.
     - mix test --warnings-as-errors
     # Spec, tests and code aligned (macaw_compose spec/00 §4.1): the status reads this
-    # job's test run as evidence, so it runs right after it, in the same job.
-    - mix surfex.status
+    # job's test run as evidence, so it runs right after it, in the same job. --verify
+    # reads every log line: an edited entry, or one a hand-resolved rebase removed, fails
+    # here (#470: #452's commit dropped 37 of #447's entries and nothing noticed).
+    - mix surfex.status --verify
   artifacts:
     when: always
     expire_in: 90 days
