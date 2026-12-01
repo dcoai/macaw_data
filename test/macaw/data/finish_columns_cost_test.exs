@@ -171,7 +171,7 @@ defmodule Macaw.Data.FinishColumnsCostTest do
     assert reduced.served.reduced_by == :runtime
     assert elixir < 3_200_000, "Elixir path #{elixir}"
 
-    if Native.runs?([:ladder, :m4_finish, :lttb_finish, :group_sum, :take, :take_bits]) do
+    if Native.loaded?() do
       {kernels, {:ok, ^reduced}} = Work.reductions(run, native: :normal_schedulers)
       assert kernels < 1_500_000, "kernels #{kernels}"
     end

@@ -1,7 +1,7 @@
 //! The exact sum by group (spec/04 §5, `Macaw.Data.Exact`): one view's readings of an int64
 //! or float64 column summed by the dictionary code of its group, each group's state the
 //! exact sum the Elixir path's fold builds, integer for integer: the integers' sum, and the
-//! floats' signed mantissas summed by biased exponent. Ported from `group.zig`.
+//! floats' signed mantissas summed by biased exponent. As the Elixir path's fold.
 
 use rustler::types::atom::nil;
 use rustler::{Encoder, Env, Term};
@@ -71,7 +71,7 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 /// made on a dirty scheduler.
 #[allow(
     clippy::many_single_char_names,
-    reason = "the Zig kernel's names, line for line"
+    reason = "the kernel's names, short as its arithmetic"
 )]
 pub fn group_sum<'a>(env: Env<'a>, args: &Args<'a>, allocs: &Allocs) -> Result<Term<'a>, Fault> {
     if args.vform > 1 {

@@ -1,9 +1,8 @@
 defmodule Macaw.Data.Native do
   @moduledoc """
-  The optional native kernels (spec/04 §1.7): Zig, compiled through Zigler when the build
-  has a Zig of the version Zigler targets, or, while they are ported (macaw_data#476), Rust,
-  compiled through Rustler when the build selects them and has a cargo; each reading a column's packed Arrow buffers in
-  place and answering exactly what the step's Elixir path answers. Without them every step
+  The optional native kernels (spec/04 §1.7): Rust, compiled through Rustler when the build
+  has a `cargo` whose `rustc` is at least the crate's `rust-version`, each reading a column's
+  packed Arrow buffers in place and answering exactly what the step's Elixir path answers. Without them every step
   runs its Elixir path, with the same results.
 
   - **`loaded?/0`** is decided once, when the application starts, and held in
@@ -29,11 +28,9 @@ defmodule Macaw.Data.Native do
   @normal {__MODULE__, :normal_schedulers}
   # The interface version the kernels answer (`abi/0`), so a stale library is not used.
   @abi 9
-  # The CRC-32 of the kernels' sources in name order, as their `digest/0` computes it when
-  # they compile (kernels.zig, or the crate's build.rs): the start refuses a library built
-  # from other sources, which `abi` alone, bumped by hand, never sees (macaw_data#300). A file
-  # kernels.zig leaves out of its digest makes the two differ, so it fails the start, never
-  # quietly.
+  # The CRC-32 of the crate's `src/*.rs` in name order, as its `digest/0` computes it when it
+  # compiles (build.rs): the start refuses a library built from other sources, which `abi`
+  # alone, bumped by hand, never sees (macaw_data#300).
   @sources Build.sources()
   for file <- @sources, do: @external_resource(file)
   @digest @sources |> Enum.map(&File.read!/1) |> :erlang.crc32()
@@ -41,8 +38,6 @@ defmodule Macaw.Data.Native do
   # a constant, so the start of a build without the kernels never reaches the probe. Read of
   # `Build`, which has no NIF, so compiling this module never loads the kernels' library.
   @built Build.built?()
-  # Every kernel, which either backend runs (`runs?/1`, macaw_data#480).
-  @kernels for {name, _dirty, _arity} <- Build.kernels(), do: name
   @sync_rows 8_192
   @finish_buckets 1_024
   @sync_entries 2_048
@@ -202,20 +197,6 @@ defmodule Macaw.Data.Native do
   @spec mode() :: :optional | :required
   def mode, do: Build.mode()
 
-  @doc false
-  # The backend this build compiled the kernels from, `:zig` or `:rust`: this project's own
-  # switch while the kernels move to Rust (`native_backend:`, macaw_data#476).
-  @spec backend() :: :zig | :rust
-  def backend, do: Build.backend()
-
-  @doc false
-  # Whether this build's kernels are loaded and run kernel `name`, or every kernel of a list:
-  # either backend runs every kernel. The suite asks this where a test holds a kernel, or a
-  # pipeline of them, to its own answer or cost; it goes with Zig (macaw_data#482).
-  @spec runs?(atom() | [atom()]) :: boolean()
-  def runs?(names) when is_list(names), do: Enum.all?(names, &runs?/1)
-  def runs?(name) when is_atom(name), do: loaded?() and name in @kernels
-
   @doc """
   The most rows a kernel call works on a normal scheduler, 8,192, one canonical chunk: a
   few nanoseconds a row, and at worst, every row its own bucket, about half a millisecond
@@ -289,7 +270,7 @@ defmodule Macaw.Data.Native do
 
   @doc false
   # A kernel's answer (spec/04 §1.7, macaw_data#101). A kernel answers a fault as a term,
-  # never as a Zig error: out of memory is `:fallback`, so the Elixir path answers instead;
+  # never as a raise: out of memory is `:fallback`, so the Elixir path answers instead;
   # any other fault, a buffer, piece or form the kernel can't read, is a defect in this
   # library's own packing, raised with the kernel's name and its arguments' shapes.
   @spec answer(atom(), term(), [term()]) :: term()

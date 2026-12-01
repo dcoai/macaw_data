@@ -360,7 +360,7 @@ defmodule Macaw.Data.Derived.EngineColumnsTest do
 
     assert elixir * 10 <= rows_work
     assert elixir < 200_000
-    if Native.runs?(:group_sum), do: assert(with_kernels < 10_000)
+    if Native.loaded?(), do: assert(with_kernels < 10_000)
 
     stored =
       Derived.new!(

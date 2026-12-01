@@ -86,7 +86,7 @@ defmodule Macaw.Data.Operations.GroupNativeTest do
             view = {chunk, first + offset, count - offset}
             native = Aggregate.group_native(aggregate, view, bound)
             elixir = Aggregate.group_chunk_elixir(node, aggregate, view, bound, "aggregate")
-            if Native.runs?(:group_sum), do: assert(native != :fallback)
+            if Native.loaded?(), do: assert(native != :fallback)
             if native != :fallback, do: assert(native == elixir)
             assert Aggregate.group_chunk(node, aggregate, view, bound, "aggregate") == elixir
           end
@@ -127,7 +127,7 @@ defmodule Macaw.Data.Operations.GroupNativeTest do
         assert Table.equal?(run.(), Native.elixir(run))
       end
 
-      if Native.runs?(:group_sum) do
+      if Native.loaded?() do
         ints = Table.new!([{"s", :category, ["a", "b"]}, {"v", :number, [1, 2]}])
         [{chunk, 0, 2}] = Table.chunks(ints)
         {:int64, vd, vv} = Chunk.packed(chunk, "v")
@@ -167,12 +167,12 @@ defmodule Macaw.Data.Operations.GroupNativeTest do
         [view] = Table.chunks(table)
         native = Aggregate.group_native(Aggregates.Sum, view, bound)
         elixir = Aggregate.group_chunk_elixir(node, Aggregates.Sum, view, bound, "sum")
-        if Native.runs?(:group_sum), do: assert(native == elixir)
+        if Native.loaded?(), do: assert(native == elixir)
       end
 
       assert Native.scheduler(2 * n) == :dirty
 
-      if Native.runs?(:group_sum) do
+      if Native.loaded?() do
         table = Table.new!([{"s", :category, full_keys}, {"v", :number, full_values}])
         [{chunk, 0, ^n}] = Table.chunks(table)
         {:float64, vd, vv} = Chunk.packed(chunk, "v")

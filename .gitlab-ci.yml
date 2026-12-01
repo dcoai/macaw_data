@@ -28,7 +28,7 @@ stages:
     # macaw_base and macaw_units are taken by git until the family's release
     # (dco-tek/macaw/macaw#478), fetched over HTTPS with this job's token: the image has no git,
     # and the SSH URLs in mix.exs need a key CI lacks. Each one's job token allowlist names this
-    # project. Every job that fetches dependencies extends this one (`.zig` too), so each has
+    # project. Every job that fetches dependencies extends this one (`.rust` too), so each has
     # the rewrite.
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
     - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.conet.yarina.org/".insteadOf "git@gitlab.conet.yarina.org:"
@@ -51,16 +51,16 @@ compile:
   script:
     - mix compile --force --warnings-as-errors
     # As an app without the optional table and nx compiles it: a call into either
-    # must be silenced where it is guarded, or every such app warns (#7). Without zigler
-    # too, so with the native kernels' stub (spec/04 §1.7). In dev, not prod: the flag skips
-    # zigler but still compiles its zig_doc, which needs ex_doc, a dev and test dependency.
+    # must be silenced where it is guarded, or every such app warns (#7). Without rustler
+    # too, so with the native kernels' stub (spec/04 §1.7).
     - MIX_ENV=dev mix compile --force --no-optional-deps --warnings-as-errors
     # Push what the store lacked, only after a green build.
     - elixir scripts/depdep.exs --push || echo "depdep bootstrap failed - nothing pushed"
 
 # The docs build with no warning (#34): a reference ExDoc can't resolve, a bare `Table.x/n`
-# that names the `table` package's Table, or a hidden module, fails the job. Without Zig,
-# as an adopter's docs build would be: the kernels' stub documents the same API.
+# that names the `table` package's Table, or a hidden module, fails the job. Without the
+# Rust toolchain, as an adopter's docs build would be: the kernels' stub documents the same
+# API.
 docs:
   extends: .elixir
   stage: check
@@ -144,19 +144,10 @@ audit:
   script:
     - elixir ci/advisories.exs
 
-# The native kernels (spec/04 §1.7) need Zig of the version Zigler targets: `mix zig.get`
-# fetches it from ziglang.org into Zigler's cache, where the build finds it (tar.xz, so
-# xz-utils). Every job without this has no Zig and runs the Elixir path.
-.zig:
-  extends: .elixir
-  before_script:
-    - !reference [.elixir, before_script]
-    - apt-get install -y -qq --no-install-recommends xz-utils > /dev/null
-    - mix zig.get
-
-# The Rust kernels' toolchain (spec/04 §1.7, macaw_data#476): rustup's installer, fetched
-# over HTTPS, installs RUST_VERSION with clippy and rustfmt, and gcc is the linker rustc
-# calls. Rust needs a current stable toolchain, which Debian's packages are not.
+# The native kernels' toolchain (spec/04 §1.7): rustup's installer, fetched over HTTPS,
+# installs RUST_VERSION with clippy and rustfmt, and gcc is the linker rustc calls. The
+# kernels need a current stable Rust, which Debian's packages are not. Every job without it
+# has no Rust and runs the Elixir path.
 .rustup:
   before_script:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev > /dev/null
@@ -179,10 +170,17 @@ rust-lint:
     - cargo clippy --locked --all-targets --all-features -- -D warnings
     - cargo test --locked
 
-# With the toolchain, under `native: :required`: a kernel that fails to build or load fails
+# The Elixir jobs with the Rust toolchain: `.elixir`'s setup, then rustup's.
+.rust:
+  extends: .elixir
+  before_script:
+    - !reference [.elixir, before_script]
+    - !reference [.rustup, before_script]
+
+# With the toolchain, under `native: :required`: a crate that fails to build or load fails
 # the job, and every test runs against the kernels.
 test:
-  extends: .zig
+  extends: .rust
   stage: test
   variables:
     # The run's flips (a test that passed and now fails, or the reverse), kept as an
@@ -215,7 +213,7 @@ test:
   # the kernels' library it ran (a core alone can't be read without it). Each trail then
   # says which tests were in flight, or that its suite ended.
   after_script:
-    - 'if [ "$CI_JOB_STATUS" = failed ]; then for c in core core.[0-9]*; do [ -f "$c" ] || continue; mkdir -p _build/crash; gzip -1 -c "$c" > "_build/crash/$c.gz" && rm "$c"; cp _build/test/lib/macaw_data/priv/lib/Elixir.Macaw.Data.Native.Kernels.so _build/crash/ || true; done; fi'
+    - 'if [ "$CI_JOB_STATUS" = failed ]; then for c in core core.[0-9]*; do [ -f "$c" ] || continue; mkdir -p _build/crash; gzip -1 -c "$c" > "_build/crash/$c.gz" && rm "$c"; cp _build/test/lib/macaw_data/priv/native/macaw_data_kernels.so _build/crash/ || true; done; fi'
     - elixir ci/breadcrumb.exs _build/crash || true
   artifacts:
     when: always
@@ -223,28 +221,6 @@ test:
     paths:
       - _build/surfex/transitions.out
       - _build/crash/
-
-# The suite against the Rust kernels (spec/04 §1.7, macaw_data#477): `test`'s variables and
-# crash trail (spec/00 §3, #472), the Rust toolchain in place of Zig, and the build set to
-# the Rust backend under `native: :required`, so a crate that fails to build or load fails
-# the job. A kernel not yet ported runs its Elixir path, and the tests that hold a kernel
-# hold the ported ones (`Native.runs?/1`). The spec's relations are `test`'s to verify.
-test-rust:
-  extends: test
-  variables:
-    MACAW_DATA_NATIVE_BACKEND: rust
-  before_script:
-    - !reference [.elixir, before_script]
-    - !reference [.rustup, before_script]
-  script:
-    - ulimit -c unlimited || echo "the core size limit stays $(ulimit -c), its hard limit"
-    - 'echo "cores: size limit $(ulimit -c), pattern $(cat /proc/sys/kernel/core_pattern)"'
-    - elixir ci/breadcrumb.exs --self-test
-    - mix compile --warnings-as-errors
-    - mix test --warnings-as-errors
-  after_script:
-    - 'if [ "$CI_JOB_STATUS" = failed ]; then for c in core core.[0-9]*; do [ -f "$c" ] || continue; mkdir -p _build/crash; gzip -1 -c "$c" > "_build/crash/$c.gz" && rm "$c"; cp _build/test/lib/macaw_data/priv/native/macaw_data_kernels.so _build/crash/ || true; done; fi'
-    - elixir ci/breadcrumb.exs _build/crash || true
 
 # A flake shows itself (ci/stress.exs, the family's copy, dco-tek/macaw/macaw#280, #286):
 # the weekly schedule whose variable STRESS is true runs the suite 18 times, six at once,
@@ -276,7 +252,7 @@ stress:
 # runs on: a script that can't run there (the image has no ps, #420) fails the merge
 # request, not the weekly schedule, which nothing else exercises.
 stress-self-test:
-  extends: .zig
+  extends: .rust
   stage: check
   script:
     - elixir ci/stress.exs --self-test
@@ -301,8 +277,9 @@ test-elixir:
       - _build/surfex/transitions.out
 
 # As an adopter first meets it (#76): the Hex package, built from this checkout, compiled
-# and started by a minimal app that lists no zigler. Any `[error]` line, a `loaded?` other
-# than false, or a Zigler `.Elixir*` file in the package fails the job.
+# and started by a minimal app that lists no rustler. Any `[error]` line, a `loaded?` other
+# than false, a package without the kernels' crate, or one holding its `target/`, fails
+# the job.
 adopter-boot:
   extends: .elixir
   stage: test
@@ -316,10 +293,6 @@ native-required:
   variables:
     MACAW_DATA_NATIVE: required
   script:
-    - 'mix compile > compile.log 2>&1 && { cat compile.log; echo "built without Zig under native required"; exit 1; } || true'
+    - 'mix compile > compile.log 2>&1 && { cat compile.log; echo "built without cargo under native required"; exit 1; } || true'
     - cat compile.log
-    - 'grep -F "native: :required, but the native kernels can''t be built" compile.log'
-    # The same build of the Rust kernels, with no cargo: it fails, naming what is missing.
-    - 'MACAW_DATA_NATIVE_BACKEND=rust mix compile > compile-rust.log 2>&1 && { cat compile-rust.log; echo "built without cargo under native required"; exit 1; } || true'
-    - cat compile-rust.log
-    - 'grep -F "native: :required, but the native kernels can''t be built: no cargo was found on the PATH" compile-rust.log'
+    - 'grep -F "native: :required, but the native kernels can''t be built: no cargo was found on the PATH" compile.log'

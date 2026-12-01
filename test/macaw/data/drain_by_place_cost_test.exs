@@ -4,7 +4,7 @@ defmodule Macaw.Data.DrainByPlaceCostTest do
   retractions, and 1,000 late rows, all into a holding's first 10 chunks, cost the same
   at 10 chunks and at many but for the chunks the drain lays once, since each chunk is
   found by its place, never by walking the chunk list for each row. Measured on the
-  Elixir path, which CI's test job runs with no Zig.
+  Elixir path, which CI's test-elixir job runs without the kernels.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false

@@ -4,7 +4,7 @@ defmodule Macaw.Data.ChunkCutFormsCostTest do
   form a cut used to pack again (macaw_data#362, spec/01 §1.1.4): the cut gathers the
   column where it lies, so each form costs, beyond finding the rows, about what an int64
   column's cut does, and never the chunk's rows read and packed again. Measured on the
-  Elixir path, which CI's test job runs with no Zig, and which this path takes either way.
+  Elixir path, which CI's test-elixir job runs without the kernels, and which this path takes either way.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false

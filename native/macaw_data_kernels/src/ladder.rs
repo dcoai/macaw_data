@@ -1,5 +1,5 @@
 //! The ladder partial (spec/04 §4.5.1): one view's walk over its x and y buffers into the
-//! packed piece `Ladder.Packed` writes. Ported from `ladder.zig`, byte for byte.
+//! packed piece `Ladder.Packed` writes. Byte for byte the piece the Elixir walk packs.
 
 use rustler::{Encoder, Env, Term};
 
@@ -347,10 +347,10 @@ fn run<'a, X: XRead, Y: Reading>(
 
 /// One pass over the rows: the buckets of each run in `buckets`, the segments in
 /// `segments`. A run whose buckets did not close in ascending order (x not sorted) is made
-/// ascending, a bucket's summaries merged. The names are `ladder.zig`'s, kept for the port.
+/// ascending, a bucket's summaries merged. The names are the walk's own, short as the arithmetic.
 #[allow(
     clippy::many_single_char_names,
-    reason = "the Zig walk's names, line for line"
+    reason = "the walk's names, short as its arithmetic"
 )]
 fn walk<X: XRead, Y: Reading>(
     buf: &Buffers,

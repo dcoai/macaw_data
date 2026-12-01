@@ -1,6 +1,5 @@
 defmodule Macaw.Data.NativeFaultsTest do
-  # A kernel answers a fault as a term, never as a Zig error, whose trace Zigler builds in
-  # unsynchronized globals (spec/04 §1.7, macaw_data#101).
+  # A kernel answers a fault as a term, never as a raise (spec/04 §1.7, macaw_data#101).
   use ExUnit.Case, async: true
 
   alias Macaw.Data.Native
@@ -32,7 +31,6 @@ defmodule Macaw.Data.NativeFaultsTest do
   test "every kernel answers what it can't read as {:fault, reason}, on either scheduler" do
     if Native.loaded?() do
       for {name, args, reason} <- @cases,
-          Native.runs?(name),
           kernel <- [name, :"#{name}_dirty"] do
         assert apply(Macaw.Data.Native.Kernels, kernel, args) == {:fault, reason},
                "#{kernel} with #{inspect(args)}"
@@ -54,7 +52,7 @@ defmodule Macaw.Data.NativeFaultsTest do
     assert error.message =~ "native kernel take answered the fault :short_buffer"
     assert error.message =~ "[{:binary, 3}, 8, {:list, 2}]"
 
-    if Native.runs?(:take_bits) do
+    if Native.loaded?() do
       assert_raise RuntimeError,
                    ~r/native kernel take_bits answered the fault :short_buffer/,
                    fn ->

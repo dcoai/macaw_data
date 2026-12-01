@@ -1,4 +1,4 @@
-# Boots a minimal adopter app from this library's Hex package, without Zigler, as an
+# Boots a minimal adopter app from this library's Hex package, without Rustler, as an
 # adopter's default configuration would (macaw_data#76):
 #
 #     elixir ci/adopter_boot.exs [--ref REF] [--work DIR]
@@ -9,9 +9,10 @@
 #   macaw_units, dco-tek/macaw/macaw#478), Hex refuses to build a package, so the package is the files
 #   `package()` names, its exclude patterns applied, as Hex would unpack them; the adopter
 #   then fetches the git dependencies as an adopter of the release would fetch it from Hex.
-# - The package must hold no `.Elixir*` file: Zigler writes `.Elixir.<Module>.zig` beside a
-#   module it compiles, and a package built from such a checkout would carry it.
-# - The adopter depends on the package by path and lists no zigler, so the native kernels
+# - The package must hold the kernels' crate (its manifest, lockfile, build script and
+#   sources), so an adopter with a cargo builds the kernels from source, and no build output
+#   of it (`target/`), which a lint or test run in the crate writes (macaw_data#482).
+# - The adopter depends on the package by path and lists no rustler, so the native kernels
 #   are not built. It is compiled and started with `mix run`, which prints `loaded?`.
 # - It fails on any `[error]` line in the build or the start, on a `loaded?` other than
 #   false, on `:telemetry` present or the telemetry source missing or starting, and on any
@@ -34,7 +35,7 @@ defmodule AdopterBoot do
     {"MIX_LOCKFILE", nil},
     {"MIX_EXS", nil},
     {"MACAW_DATA_NATIVE", nil},
-    {"ZIG_EXECUTABLE_PATH", nil}
+    {"MACAW_DATA_BREADCRUMBS", nil}
   ]
 
   def main(argv) do
@@ -48,12 +49,12 @@ defmodule AdopterBoot do
     File.rm_rf!(pkg)
     package(source, pkg)
 
-    faults = dotfiles(pkg) ++ boot(pkg, Path.join(work, "adopter"))
+    faults = crate(pkg) ++ boot(pkg, Path.join(work, "adopter"))
 
     case faults do
       [] ->
         IO.puts(
-          "adopter boot OK: no error logged, loaded? false, no :telemetry and its source answering :no_telemetry, no .Elixir* file packaged"
+          "adopter boot OK: no error logged, loaded? false, no :telemetry and its source answering :no_telemetry, the crate packaged without its target/"
         )
 
       _ ->
@@ -121,11 +122,24 @@ defmodule AdopterBoot do
     end
   end
 
-  defp dotfiles(pkg) do
-    pkg
-    |> Path.join("**/.Elixir*")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.map(&"the package holds #{Path.relative_to(&1, pkg)}")
+  # The crate's own files packaged, and none of its build output.
+  @crate "native/macaw_data_kernels"
+  @crate_files ~w(Cargo.toml Cargo.lock build.rs src/lib.rs)
+
+  defp crate(pkg) do
+    missing =
+      for file <- @crate_files,
+          not File.regular?(Path.join([pkg, @crate, file])),
+          do: "the package lacks #{@crate}/#{file}"
+
+    built =
+      pkg
+      |> Path.join("#{@crate}/target")
+      |> List.wrap()
+      |> Enum.filter(&File.exists?/1)
+      |> Enum.map(&"the package holds #{Path.relative_to(&1, pkg)}")
+
+    missing ++ built
   end
 
   defp boot(pkg, app) do
@@ -157,7 +171,7 @@ defmodule AdopterBoot do
     loaded =
       case Regex.run(~r/^macaw_data loaded\?: (.*)$/m, booted) do
         [_, "false"] -> []
-        [_, other] -> ["loaded? is #{other}, not false, without zigler"]
+        [_, other] -> ["loaded? is #{other}, not false, without rustler"]
         nil -> ["the start printed no loaded?"]
       end
 

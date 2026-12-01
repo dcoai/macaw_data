@@ -3,7 +3,7 @@ defmodule Macaw.Data.FinishGroupsCostTest do
   What finishing 100,000 rows by a bool or a text category costs (macaw_data#363, spec/01
   §1.1.6): the series grouped on the column's bits or offsets where they lie, no value
   decoded, and rows given as rows reduced with their readings packed as numbers, never a
-  column of terms. Measured on the Elixir path, which CI's test job runs with no Zig.
+  column of terms. Measured on the Elixir path, which CI's test-elixir job runs without the kernels.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false

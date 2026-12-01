@@ -4,7 +4,7 @@
 #     elixir ci/breadcrumb.exs DIR          # each trail in DIR: in flight, or ended
 #     elixir ci/breadcrumb.exs --self-test  # a suite killed mid-test is named by its trail
 #
-# CI's Zig `test` job sets MACAW_DATA_BREADCRUMBS to a directory, and the suite's formatter
+# CI's `test` job sets MACAW_DATA_BREADCRUMBS to a directory, and the suite's formatter
 # `Macaw.Data.Test.Breadcrumb` (test/support/breadcrumb.ex) writes there, as tests start and
 # finish, a trail per VM, `breadcrumb-<os pid>.log`. A VM that segfaults reports no test, so
 # the job's `after_script` runs this over the directory: each trail's tests started and not

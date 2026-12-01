@@ -158,7 +158,7 @@ defmodule Macaw.Data.Operations.LadderNativeTest do
         assert outcome(fn -> Ladder.partial(v, bound(kind), k, "m4") end) == expected
 
         # Within a float's exact powers of two and int64, the kernel itself answered.
-        if Native.runs?(:ladder) and k in -8..24 do
+        if Native.loaded?() and k in -8..24 do
           {:answered, {^k, [^v], [{0, segments}]}} = expected
           assert kernel(v, kind, k) == segments
         end
@@ -176,7 +176,7 @@ defmodule Macaw.Data.Operations.LadderNativeTest do
       assert Ladder.partial(v, bound(:linear), -70, "m4") ==
                Ladder.partial_elixir(v, bound(:linear), -70, "m4")
 
-      if Native.runs?(:ladder) do
+      if Native.loaded?() do
         assert kernel(v, :time, 0) == :fallback
         assert kernel(v, :linear, -70) == :fallback
         assert kernel(v, :linear, 0) != :fallback
@@ -200,7 +200,7 @@ defmodule Macaw.Data.Operations.LadderNativeTest do
 
       # At level 0 every row of x = 3i is a bucket of its own: the largest answer a call
       # builds, so its slowest.
-      if Native.runs?(:ladder) do
+      if Native.loaded?() do
         # The call's own time, the CPU time of its scheduler thread (macaw_data#297).
         args = kernel_args(sync, :linear, 0)
         {answer, ns} = KernelTime.least(fn -> apply(Kernels, :ladder_timed, args) end)

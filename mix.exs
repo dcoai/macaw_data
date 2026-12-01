@@ -50,11 +50,14 @@ defmodule Macaw.Data.MixProject do
         "GitHub" => @source_url,
         "Changelog" => "https://hexdocs.pm/macaw_data/changelog.html"
       },
-      files: ~w(lib spec mix.exs README.md LICENSE CHANGELOG.md .formatter.exs .tool-versions),
-      # Zigler writes its copy of a module's Zig source beside it at compile time
-      # (`.Elixir.<Module>.zig`, gitignored), so a package built from a checkout that compiled
-      # the kernels would carry it (macaw_data#76). ci/adopter_boot.exs refuses any.
-      exclude_patterns: [~r"(^|/)\.Elixir\.[^/]*$"]
+      # The kernels' crate travels with the package, its sources, manifest, lockfile and build
+      # script, so an adopter with a cargo builds the kernels from source (spec/04 §1.7,
+      # macaw_data#482); never its `target/`, which a lint or test run in the crate writes.
+      # ci/adopter_boot.exs refuses a package holding one.
+      files:
+        ~w(lib spec mix.exs README.md LICENSE CHANGELOG.md .formatter.exs) ++
+          ~w(native/macaw_data_kernels/src native/macaw_data_kernels/Cargo.toml) ++
+          ~w(native/macaw_data_kernels/Cargo.lock native/macaw_data_kernels/build.rs)
     ]
   end
 
@@ -82,14 +85,10 @@ defmodule Macaw.Data.MixProject do
       # fetches them.
       {:table, "~> 0.1.2", optional: true},
       {:nx, "~> 1.0", optional: true},
-      # The optional native kernels (spec/04 §1.7), Zig built through Zigler at compile time
-      # when a Zig of the version Zigler targets is present; a build tool only, nothing of it
-      # runs. 0.16.0 targets Zig 0.16.0 (`.tool-versions`). Optional, so an adopter opts in
-      # by listing it: its zig_doc pins ex_doc to 0.39.1, which no adopter should inherit.
-      {:zigler, "~> 0.16.0", runtime: false, optional: true},
-      # The Rust kernels (spec/04 §1.7, macaw_data#476), built through Rustler at compile time
-      # when this build selects them (`native_backend: :rust`) and a cargo is present; a build
-      # tool only, optional like zigler, which they replace once every kernel is ported.
+      # The optional native kernels (spec/04 §1.7), Rust built through Rustler at compile
+      # time when a cargo is present whose rustc is at least the crate's rust-version; a build
+      # tool only, nothing of it runs. Optional, so an adopter opts in by listing it, and an
+      # adopter without it, or without a cargo, runs every step's Elixir path.
       {:rustler, "~> 0.38.0", runtime: false, optional: true},
       # `Macaw.Data.Source.Telemetry` (spec/01 §10.3) attaches to `:telemetry`, optional
       # like nx (which requires it): without it the module compiles and its collector
@@ -98,9 +97,8 @@ defmodule Macaw.Data.MixProject do
       {:telemetry, "~> 1.0", optional: true},
       {:telemetry_metrics, "~> 1.0", only: :test},
       {:stream_data, "~> 1.1", only: :test},
-      # Docs for Hex (macaw_compose#155). Zigler's zig_doc needs it wherever Zigler compiles,
-      # so dev and test, at the version zig_doc pins (`override`: ours stays dev/test only).
-      {:ex_doc, "~> 0.34", only: [:dev, :test], runtime: false, override: true},
+      # Docs for Hex (macaw_compose#155), dev and test only.
+      {:ex_doc, "~> 0.34", only: [:dev, :test], runtime: false},
       # Spec, tests and code kept aligned (macaw_compose spec/00 §4.1); dev/test only.
       {:surfex, "~> 0.13.0", only: [:dev, :test], runtime: false}
     ]

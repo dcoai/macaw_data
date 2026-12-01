@@ -1,6 +1,6 @@
 //! `filter`'s mask and the gather of the rows it keeps (spec/04 §4.1.1): a view's rows
 //! tested from a column's packed buffers in place, and fixed-width slots and bitmap bits
-//! copied at a list of indexes, as `Column.gather/2` copies them. Ported from `filter.zig`.
+//! copied at a list of indexes, as `Column.gather/2` copies them.
 
 use std::cmp::Ordering;
 
@@ -104,7 +104,7 @@ fn int_float(i: i64, f: f64) -> Ordering {
 /// it), or a code is past the dictionary.
 #[allow(
     clippy::many_single_char_names,
-    reason = "the Zig kernel's names, line for line"
+    reason = "the kernel's names, short as its arithmetic"
 )]
 pub fn filter_mask<'a>(
     env: Env<'a>,

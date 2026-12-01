@@ -3,7 +3,7 @@
 :ok = Macaw.Data.Test.Preload.all()
 
 # `:benchmark` tests state a timing and gate nothing: `mix test --only benchmark`. Where
-# MACAW_DATA_BREADCRUMBS names a directory (CI's Zig `test` job), a trail of the tests
+# MACAW_DATA_BREADCRUMBS names a directory (CI's `test` job), a trail of the tests
 # started and finished is written there, so a VM that dies mid-suite names the tests it was
 # running (`Macaw.Data.Test.Breadcrumb`, macaw_data#472).
 ExUnit.start(

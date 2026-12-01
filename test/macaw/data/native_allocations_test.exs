@@ -54,7 +54,7 @@ defmodule Macaw.Data.NativeAllocationsTest do
   @tag verifies: "operations-native-allocations"
   test "whichever allocation fails, each kernel answers out of memory and holds no block when it returns" do
     if Native.loaded?() do
-      for {name, args} <- cases(), Native.runs?(name) do
+      for {name, args} <- cases() do
         probe = :"#{name}_probe"
         plain = apply(Kernels, name, args)
 

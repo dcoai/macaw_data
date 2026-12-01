@@ -15,7 +15,7 @@ defmodule Macaw.Data.Test.Breadcrumb do
   within its first instants could die unnamed. `sync/0` waits until every event sent
   before it is written.
 
-  Enabled where `MACAW_DATA_BREADCRUMBS` names a directory (CI's Zig `test` job,
+  Enabled where `MACAW_DATA_BREADCRUMBS` names a directory (CI's `test` job,
   `test/test_helper.exs`). Each VM writes `breadcrumb-<os pid>.log` there, so the trail and
   a core dump named by the pid (`core.<pid>`) pair, and concurrent suites (the `stress`
   job) never share a file. `elixir ci/breadcrumb.exs DIR` reads them.

@@ -5,7 +5,7 @@ defmodule Macaw.Data.LateRowCostTest do
   rewrite. One row's work is appending one row in order to the same chunk, which joins
   it after the held rows and hashes the chunk once (§1.1.2); a late row costs that within
   a constant, whatever the chunk's row count. Measured on the Elixir path, which CI's
-  test job runs with no Zig, and which this path takes either way: no kernel is called.
+  test-elixir job runs without the kernels, and which this path takes either way: no kernel is called.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false

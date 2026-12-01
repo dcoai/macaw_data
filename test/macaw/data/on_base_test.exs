@@ -138,7 +138,7 @@ defmodule Macaw.Data.OnBaseTest do
       refute :macaw_layers in deps
 
       named =
-        for file <- Path.wildcard("lib/**/*.{ex,exs,zig}"),
+        for file <- Path.wildcard("lib/**/*.{ex,exs}"),
             File.read!(file) =~ "Macaw.Layers",
             do: file
 

@@ -1,8 +1,8 @@
 //! A column's least and greatest reading (`Macaw.Data.Derived.Columns`' `min/2` and `max/2`,
 //! spec/02 §2.2): one view's slots of an int64, float64 or int32 buffer read in place where
 //! the validity bit is set, and the first least and the first greatest slot answered by
-//! index, so the Elixir side decodes one slot each, whatever its type. Ported from
-//! `extremes.zig`, answer for answer.
+//! index, so the Elixir side decodes one slot each, whatever its type. It answers
+//! as the Elixir path does.
 
 use rustler::{Encoder, Env, Term};
 

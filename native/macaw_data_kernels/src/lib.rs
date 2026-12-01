@@ -1,7 +1,6 @@
 //! macaw_data's native kernels in Rust (spec/04 §1.7, macaw_data#476): each reads a column's
 //! packed Arrow buffers (spec/01 §1.1) in place and answers exactly what the step's Elixir
-//! path answers. Ported one for one from the Zig kernels, with the same names, arities and
-//! answers, and a normal and a dirty-scheduler NIF for each.
+//! path answers, with a normal and a dirty-scheduler NIF for each.
 //!
 //! Safe Rust: a slice is bounds-checked and integer overflow panics in every build
 //! (Cargo.toml's release profile), so a fault the checks catch panics rather than reading
@@ -39,8 +38,7 @@ mod sources {
 }
 
 /// The kernels' interface version, read once at start (`Macaw.Data.Native`): the library
-/// answers only when it is the version the Elixir side was compiled against. The same as
-/// the Zig kernels', whose interface each ported kernel keeps.
+/// answers only when it is the version the Elixir side was compiled against.
 #[rustler::nif]
 fn abi() -> u32 {
     9
@@ -85,7 +83,7 @@ fn extremes_dirty<'a>(
 #[rustler::nif(name = "ladder")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn ladder_normal<'a>(
     env: Env<'a>,
@@ -119,7 +117,7 @@ fn ladder_normal<'a>(
 #[rustler::nif(name = "ladder_dirty", schedule = "DirtyCpu")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn ladder_dirty<'a>(
     env: Env<'a>,
@@ -207,7 +205,7 @@ fn lttb_finish_dirty<'a>(env: Env<'a>, pieces: Term<'a>, n: i64) -> Term<'a> {
 #[rustler::nif(name = "group_sum")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn group_sum_normal<'a>(
     env: Env<'a>,
@@ -241,7 +239,7 @@ fn group_sum_normal<'a>(
 #[rustler::nif(name = "group_sum_dirty", schedule = "DirtyCpu")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn group_sum_dirty<'a>(
     env: Env<'a>,
@@ -275,7 +273,7 @@ fn group_sum_dirty<'a>(
 #[rustler::nif(name = "filter_mask")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn filter_mask_normal<'a>(
     env: Env<'a>,
@@ -311,7 +309,7 @@ fn filter_mask_normal<'a>(
 #[rustler::nif(name = "filter_mask_dirty", schedule = "DirtyCpu")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the NIF's arguments, as the Zig kernel takes them"
+    reason = "the NIF's arguments, as the Elixir side passes them"
 )]
 fn filter_mask_dirty<'a>(
     env: Env<'a>,

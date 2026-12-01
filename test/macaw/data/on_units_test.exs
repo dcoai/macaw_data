@@ -8,7 +8,7 @@ defmodule Macaw.Data.OnUnitsTest do
 
   # The files under `root` that name a moved module, with the names they hold.
   defp naming(root) do
-    for file <- Path.wildcard(Path.join(root, "**/*.{ex,exs,zig}")),
+    for file <- Path.wildcard(Path.join(root, "**/*.{ex,exs}")),
         text = File.read!(file),
         named = Enum.filter(@moved, &String.contains?(text, &1)),
         named != [],

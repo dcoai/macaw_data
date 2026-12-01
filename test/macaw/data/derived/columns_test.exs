@@ -202,7 +202,7 @@ defmodule Macaw.Data.Derived.ColumnsTest do
   # scheduler (macaw_data#477, the Rust port's parity).
   @tag verifies: "derived-columns-native"
   property "the extremes kernel, where this build runs it, answers each form's first least and greatest present slot" do
-    if Native.runs?(:extremes) do
+    if Native.loaded?() do
       check all(
               {form, values} <-
                 one_of([

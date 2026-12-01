@@ -5,7 +5,7 @@ defmodule Macaw.Data.SpecVersionsTest do
   # version and an external standard's (UCUM's essence table) are not library versions.
   use ExUnit.Case, async: true
 
-  @libraries ~w(macaw[a-z_]* surfex Nx Zigler Zig Elixir Erlang OTP Phoenix LiveView StreamData)
+  @libraries ~w(macaw[a-z_]* surfex Nx Rustler Rust Elixir Erlang OTP Phoenix LiveView StreamData)
 
   # `vX.Y`, a library then a version, a requirement, and a bare release after `since`,
   # `from` or `until`, which a section number (§1.1.4) never follows.
@@ -31,8 +31,8 @@ defmodule Macaw.Data.SpecVersionsTest do
           "done, v0.2.0;",
           "moves to macaw_layers 0.5.0 (#216)",
           "on Elixir 1.20",
-          "(`.tool-versions`: Zigler 0.16.0, Zig 0.16.0)",
-          ~s({:zigler, "~> 0.16.0", runtime: false}),
+          "(Rustler 0.38.0, Rust 1.99.0)",
+          ~s({:rustler, "~> 0.38.0", runtime: false}),
           "answered as `{:ok, digest}` since 0.5.0"
         ] do
       assert Regex.match?(@version, line), line

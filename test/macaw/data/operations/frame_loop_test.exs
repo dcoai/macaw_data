@@ -91,15 +91,7 @@ defmodule Macaw.Data.Operations.FrameLoopTest do
       {merges, _} = count.(fn -> FrameLoop.cached(window, warm) end)
       {full, _} = count.(fn -> FrameLoop.full(window) end)
 
-      if Native.runs?([
-           :ladder,
-           :m4_finish,
-           :lttb_finish,
-           :filter_mask,
-           :group_sum,
-           :take,
-           :take_bits
-         ]) do
+      if Native.loaded?() do
         assert per_chunk <= 250_000, "per chunk #{per_chunk}"
         assert merges <= 250_000, "merges alone #{merges}"
         assert full <= 250_000, "full #{full}"

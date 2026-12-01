@@ -1,6 +1,6 @@
 //! The finishes over packed pieces (spec/04 §4.5.4): m4's pixel columns and lttb's
-//! selection, read from the merged partial's `Ladder.Packed` pieces. Ported from
-//! `finish.zig`, operation for operation.
+//! selection, read from the merged partial's `Ladder.Packed` pieces. Each answers
+//! as the Elixir path does, operation for operation.
 
 use rustler::{Encoder, Env, Term};
 

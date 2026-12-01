@@ -1,7 +1,6 @@
-# macaw_data's native kernels in Rust (spec/04 §1.7, macaw_data#476), built through Rustler
-# into `Macaw.Data.Native.Kernels` when the build selects them (`native_backend: :rust`).
-# They are ported one for one from the Zig kernels in lib/macaw/data/native/, which they
-# replace once every kernel is ported (macaw_data#482).
+# macaw_data's native kernels (spec/04 §1.7), built through Rustler into
+# `Macaw.Data.Native.Kernels` wherever a cargo is present whose rustc is at least this
+# crate's rust-version; the package carries the crate, so an adopter builds it from source.
 
 [package]
 name = "macaw_data_kernels"
@@ -17,14 +16,13 @@ build = "build.rs"
 crate-type = ["cdylib"]
 
 [features]
-# The BEAM's own allocators (`enif_alloc`) for every allocation the kernels make, as the
-# Zig kernels' are: they keep memory between calls, where the system allocator maps and
+# The BEAM's own allocators (`enif_alloc`) for every allocation the kernels make: they
+# keep memory between calls, where the system allocator maps and
 # unmaps a large block on every call, and pays its page faults again (macaw_data#479). On
 # in every build the Elixir side makes; off for `cargo test`, which runs outside a BEAM.
 beam = ["rustler/allocator"]
 # The suite's probes (spec/04 §1.7): built only under `config :macaw_data, native_probes:
-# true`, this project's test configuration, as the Zig kernels' are, so an adopter's build
-# exports none.
+# true`, this project's test configuration, so an adopter's build exports none.
 probes = ["dep:nix"]
 
 [dependencies]
@@ -41,8 +39,8 @@ pedantic = { level = "warn", priority = -1 }
 # Comments cite issues as `macaw_data#N`, as the rest of the project does: prose, not code.
 doc_markdown = "allow"
 
-# Built optimized in every environment, with every check Zig's ReleaseSafe kept: slices are
-# bounds-checked in safe Rust whatever the profile, and integer overflow panics here too. A
+# Built optimized in every environment with every check kept: slices are bounds-checked in
+# safe Rust whatever the profile, and integer overflow panics too. A
 # panic unwinds, so Rustler catches it at the NIF's edge and raises it in the caller.
 [profile.release]
 overflow-checks = true

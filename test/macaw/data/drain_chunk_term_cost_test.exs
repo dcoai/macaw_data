@@ -8,8 +8,8 @@ defmodule Macaw.Data.DrainChunkTermCostTest do
   the smaller: a drain into the last chunk, the first after a snapshot (which reads the
   served window's ends), a row opening a new slot, a late row, a retraction and a range
   replacement. Before macaw_data#407 each was 12 to 40 times as much at 1,000 chunks, some
-  50 reductions a chunk held. Measured on the Elixir path, which CI's test job runs with no
-  Zig.
+  50 reductions a chunk held. Measured on the Elixir path, which CI's test-elixir job runs without
+  the kernels.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false

@@ -2,7 +2,7 @@ defmodule BreadcrumbTest do
   @moduledoc """
   The trail a suite leaves of the tests it ran, `Macaw.Data.Test.Breadcrumb` and its reader
   `ci/breadcrumb.exs` (spec/00 §3, macaw_data#472): a VM that dies mid-suite names the tests
-  it was running. CI's Zig `test` job runs the self-test before the suite, and the reader
+  it was running. CI's `test` job runs the self-test before the suite, and the reader
   over the suite's trails after it.
   """
   use ExUnit.Case, async: true

@@ -3,8 +3,8 @@ defmodule Macaw.Data.RetractIdentityCostTest do
   What a retraction by a dictionary or a text identity costs (macaw_data#361, spec/01
   §4.2): the rows of its identity found where the column lies, a dictionary's code in its
   strings and a text identity in a lookup read once a chunk a drain, never the column or
-  the dictionary decoded a retraction. Measured on the Elixir path, which CI's test job
-  runs with no Zig, and which this path takes either way: no kernel is called.
+  the dictionary decoded a retraction. Measured on the Elixir path, which CI's test-elixir job
+  runs without the kernels, and which this path takes either way: no kernel is called.
   """
   # Counted work: no other test loads or purges code meanwhile (`Macaw.Data.Test.Work`).
   use ExUnit.Case, async: false
