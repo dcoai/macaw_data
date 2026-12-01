@@ -38,6 +38,8 @@
 
 ### Changes
 
+- **Every kernel runs in Rust: `group_sum`, `filter_mask`, `take` and `take_bits` ported** (#480, #476, spec/04 §1.7, §4.1.1, §5.1). The exact sum by group, filter's mask and the gathers of slots and bits run natively in the Rust build, normal and dirty, with their allocation and timing probes, so the Rust build runs every kernel and the whole suite, the frame's and the finishes' cost guards included, holds it as it holds the Zig kernels. The `:fallback` stand-ins the port used for kernels not yet in Rust are gone. Nothing changes for an adopter: Zig stays the shipped backend until #482.
+
 - **The Rust kernels port the m4 and lttb finishes** (#479, #476, spec/04 §1.7, §4.5.4). The Rust build reads the merged partial's packed pieces natively, normal and dirty, m4's pixel columns and lttb's selection operation for operation as the Zig kernels and the Elixir path compute them, with their allocation and timing probes; their parity, fault, allocation and 1 ms tests run against them in CI's `test-rust`. Nothing changes for an adopter. Every Rust kernel now allocates through the BEAM's own allocators, as the Zig kernels do: with the system allocator the ladder's largest call paid page faults on every call and took four times the Zig kernel's time, past the 1 ms rule on CI.
 
 - **The Rust kernels port `ladder`, the ladder partial, and the buffers it grows** (#478, #476, spec/04 §1.7, §4.5.1). The Rust build now runs the ladder partial natively, normal and dirty, byte for byte the packed piece the Zig kernel and the Elixir walk write, with its allocation and timing probes; its parity, fault, allocation and 1 ms tests run against it in CI's `test-rust`. Nothing changes for an adopter: Zig stays the shipped backend.

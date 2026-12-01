@@ -20,9 +20,8 @@ defmodule Macaw.Data.Native.Kernels.Build do
   @probes Application.compile_env(:macaw_data, :native_probes, false)
   @toolchain Toolchain.detect(@backend)
 
-  # Every kernel, by its normal and its dirty scheduler's name, with its arity, and those each
-  # backend runs. A kernel its backend doesn't run answers `:fallback`, so its step runs the
-  # Elixir path, as it does for a form no kernel reads.
+  # Every kernel, by its normal and its dirty scheduler's name, with its arity: each backend
+  # runs every one (macaw_data#480).
   @kernels [
     {:ladder, :ladder_dirty, 10},
     {:m4_finish, :m4_finish_dirty, 6},
@@ -33,10 +32,6 @@ defmodule Macaw.Data.Native.Kernels.Build do
     {:take_bits, :take_bits_dirty, 2},
     {:extremes, :extremes_dirty, 5}
   ]
-  @ported %{
-    zig: Enum.map(@kernels, &elem(&1, 0)),
-    rust: [:extremes, :ladder, :m4_finish, :lttb_finish]
-  }
 
   @sources if(@backend == :rust,
              do: Path.join([Toolchain.crate(), "src", "*.rs"]),
@@ -69,10 +64,6 @@ defmodule Macaw.Data.Native.Kernels.Build do
 
   @doc false
   def kernels, do: @kernels
-
-  @doc false
-  # The kernels this build's backend runs: every one under Zig, those ported under Rust.
-  def ported, do: Map.get(@ported, @backend, [])
 
   @doc false
   # The sources the kernels' digest covers (`digest/0`), in name order: the Zig files beside
@@ -221,20 +212,33 @@ case {Build.backend(), Build.decision()} do
       @doc false
       def lttb_finish_dirty(_pieces, _n), do: :erlang.nif_error(:not_loaded)
 
-      # A kernel not yet ported (`Build.ported/0`) is a function here, on either scheduler,
-      # that answers `:fallback`, as a kernel does where the Elixir path answers: its step
-      # runs the Elixir path, and no caller changes. The atom is read back from its external
-      # term, as a NIF's answer is a term the compiler can't see: answered as a literal, the
-      # type checker would hold every caller's other clauses unreachable and warn.
-      @fallback :erlang.term_to_binary(:fallback)
+      @doc false
+      def group_sum(_vf, _vd, _vv, _grouped, _cd, _cv, _ncodes, _first, _count, _limit),
+        do: :erlang.nif_error(:not_loaded)
 
-      for {name, dirty, arity} <- Build.kernels(),
-          name not in Build.ported(),
-          kernel <- [name, dirty] do
-        @doc false
-        def unquote(kernel)(unquote_splicing(List.duplicate(Macro.var(:_, nil), arity))),
-          do: :erlang.binary_to_term(@fallback)
-      end
+      @doc false
+      def group_sum_dirty(_vf, _vd, _vv, _grouped, _cd, _cv, _ncodes, _first, _count, _limit),
+        do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def filter_mask(_m, _d, _v, _first, _count, _test, _x, _present, _missing, _pass, _ncodes),
+        do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def filter_mask_dirty(_m, _d, _v, _first, _count, _test, _x, _present, _missing, _pass, _n),
+        do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def take(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def take_dirty(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def take_bits(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def take_bits_dirty(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
 
       # A kernel that panics (probes.rs), for the test that a panic is never silent: Rustler
       # raises it in the caller as `:nif_panicked`.
@@ -264,6 +268,34 @@ case {Build.backend(), Build.decision()} do
 
         @doc false
         def lttb_finish_timed(_pieces, _n), do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def group_sum_probe(_fail_at, _vf, _vd, _vv, _gr, _cd, _cv, _ncodes, _first, _n, _limit),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def group_sum_timed(_vf, _vd, _vv, _grouped, _cd, _cv, _ncodes, _first, _count, _limit),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def filter_mask_probe(_fail_at, _m, _d, _v, _first, _n, _t, _x, _pr, _mi, _pass, _nc),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def filter_mask_timed(_m, _d, _v, _first, _count, _test, _x, _pr, _mi, _pass, _ncodes),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def take_probe(_fail_at, _data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def take_timed(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def take_bits_probe(_fail_at, _bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def take_bits_timed(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
       end
     end
 

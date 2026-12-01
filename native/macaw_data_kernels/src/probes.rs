@@ -13,7 +13,7 @@ fn panic_probe(n: usize) -> u32 {
 use rustler::{Encoder, Env, Term};
 
 use crate::buffers::{Allocs, Fault, answer};
-use crate::{finish, ladder};
+use crate::{filter, finish, group, ladder};
 
 // -- the allocation probes (macaw_data#101) ------------------------------------------------
 //
@@ -182,5 +182,188 @@ fn m4_finish_timed<'a>(
 fn lttb_finish_timed<'a>(env: Env<'a>, pieces: Term<'a>, n: i64) -> Term<'a> {
     timed(env, || {
         answer(env, finish::lttb_finish(env, pieces, n, &Allocs::new(0)))
+    })
+}
+
+#[rustler::nif]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel's own arguments, and fail_at"
+)]
+fn group_sum_probe<'a>(
+    env: Env<'a>,
+    fail_at: usize,
+    vform: u8,
+    vdata: Term<'a>,
+    vvalid: Term<'a>,
+    grouped: bool,
+    codes: Term<'a>,
+    cvalid: Term<'a>,
+    ncodes: usize,
+    first: usize,
+    count: usize,
+    limit: usize,
+) -> Term<'a> {
+    let args = group::Args {
+        vform,
+        vdata,
+        vvalid,
+        grouped,
+        codes,
+        cvalid,
+        ncodes,
+        first,
+        count,
+        limit,
+    };
+    probed(env, fail_at, |allocs| group::group_sum(env, &args, allocs))
+}
+
+#[rustler::nif]
+#[allow(clippy::too_many_arguments, reason = "the kernel's own arguments")]
+fn group_sum_timed<'a>(
+    env: Env<'a>,
+    vform: u8,
+    vdata: Term<'a>,
+    vvalid: Term<'a>,
+    grouped: bool,
+    codes: Term<'a>,
+    cvalid: Term<'a>,
+    ncodes: usize,
+    first: usize,
+    count: usize,
+    limit: usize,
+) -> Term<'a> {
+    let args = group::Args {
+        vform,
+        vdata,
+        vvalid,
+        grouped,
+        codes,
+        cvalid,
+        ncodes,
+        first,
+        count,
+        limit,
+    };
+    timed(env, || {
+        answer(env, group::group_sum(env, &args, &Allocs::new(0)))
+    })
+}
+
+#[rustler::nif]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel's own arguments, and fail_at"
+)]
+fn filter_mask_probe<'a>(
+    env: Env<'a>,
+    fail_at: usize,
+    mode: u8,
+    data: Term<'a>,
+    validity: Term<'a>,
+    first: usize,
+    count: usize,
+    cmp: u8,
+    value: Term<'a>,
+    present: bool,
+    missing: bool,
+    pass: Term<'a>,
+    ncodes: usize,
+) -> Term<'a> {
+    let args = filter::MaskArgs {
+        mode,
+        data,
+        validity,
+        first,
+        count,
+        cmp,
+        value,
+        present,
+        missing,
+        pass,
+        ncodes,
+    };
+    probed(env, fail_at, |allocs| {
+        filter::filter_mask(env, &args, allocs)
+    })
+}
+
+#[rustler::nif]
+#[allow(clippy::too_many_arguments, reason = "the kernel's own arguments")]
+fn filter_mask_timed<'a>(
+    env: Env<'a>,
+    mode: u8,
+    data: Term<'a>,
+    validity: Term<'a>,
+    first: usize,
+    count: usize,
+    cmp: u8,
+    value: Term<'a>,
+    present: bool,
+    missing: bool,
+    pass: Term<'a>,
+    ncodes: usize,
+) -> Term<'a> {
+    let args = filter::MaskArgs {
+        mode,
+        data,
+        validity,
+        first,
+        count,
+        cmp,
+        value,
+        present,
+        missing,
+        pass,
+        ncodes,
+    };
+    timed(env, || {
+        answer(env, filter::filter_mask(env, &args, &Allocs::new(0)))
+    })
+}
+
+#[rustler::nif]
+fn take_probe<'a>(
+    env: Env<'a>,
+    fail_at: usize,
+    data: Term<'a>,
+    width: usize,
+    indexes: Term<'a>,
+) -> Term<'a> {
+    probed(env, fail_at, |allocs| {
+        filter::take(env, data, width, indexes, allocs)
+    })
+}
+
+#[rustler::nif]
+fn take_timed<'a>(env: Env<'a>, data: Term<'a>, width: usize, indexes: Term<'a>) -> Term<'a> {
+    timed(env, || {
+        answer(
+            env,
+            filter::take(env, data, width, indexes, &Allocs::new(0)),
+        )
+    })
+}
+
+#[rustler::nif]
+fn take_bits_probe<'a>(
+    env: Env<'a>,
+    fail_at: usize,
+    bitmap: Term<'a>,
+    indexes: Term<'a>,
+) -> Term<'a> {
+    probed(env, fail_at, |allocs| {
+        filter::take_bits(env, bitmap, indexes, allocs)
+    })
+}
+
+#[rustler::nif]
+fn take_bits_timed<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>) -> Term<'a> {
+    timed(env, || {
+        answer(
+            env,
+            filter::take_bits(env, bitmap, indexes, &Allocs::new(0)),
+        )
     })
 }

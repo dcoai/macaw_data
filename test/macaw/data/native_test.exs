@@ -370,33 +370,37 @@ defmodule Macaw.Data.NativeTest do
   end
 
   describe "the backend" do
+    # A kernel's arguments as zeros, its booleans false.
+    defp zeros(:group_sum, arity), do: List.replace_at(List.duplicate(0, arity), 3, false)
+
+    defp zeros(:filter_mask, arity),
+      do: List.duplicate(0, arity) |> List.replace_at(7, false) |> List.replace_at(8, false)
+
+    defp zeros(_name, arity), do: List.duplicate(0, arity)
+
     @tag verifies: "operations-native-backend"
-    test "a build compiles one backend's kernels, and a kernel its backend doesn't run answers :fallback" do
+    test "a build compiles one backend's kernels, every kernel and its dirty twin run by the library" do
       backend = opaque(Native.backend())
       assert backend in [:zig, :rust]
 
-      # Every kernel under Zig; under Rust, those ported (macaw_data#476).
-      ported = Native.Kernels.Build.ported()
+      # Either backend runs every kernel (macaw_data#480).
       every = for {name, _dirty, _arity} <- Native.Kernels.Build.kernels(), do: name
-      if backend == :zig, do: assert(ported == every)
-      if backend == :rust, do: assert(:extremes in ported and ported -- every == [])
 
-      for name <- every do
-        assert Native.runs?(name) == (Native.loaded?() and name in ported)
-      end
+      assert every ==
+               ~w(ladder m4_finish lttb_finish group_sum filter_mask take take_bits extremes)a
 
+      for name <- every, do: assert(Native.runs?(name) == Native.loaded?())
       assert Native.runs?([]) == true
-      assert Native.runs?(every) == (Native.loaded?() and ported == every)
+      assert Native.runs?(every) == Native.loaded?()
 
-      # Not yet ported, a kernel answers `:fallback` on either scheduler, so its step runs
-      # the Elixir path; called through `Native.kernel/3` as a step calls it.
+      # No kernel is a stand-in answering `:fallback` (the Rust port's, gone with #480): each,
+      # on either scheduler, reads its arguments itself and answers its own term, here a fault
+      # or an empty answer for arguments of zeros.
       if Native.loaded?() do
-        for {name, dirty, arity} <- Native.Kernels.Build.kernels(), name not in ported do
-          args = List.duplicate(0, arity)
-          assert apply(Native.Kernels, name, args) == :fallback
-          assert apply(Native.Kernels, dirty, args) == :fallback
-          assert Native.kernel(name, args, :normal) == :fallback
-          assert Native.kernel(name, args, :dirty) == :fallback
+        for {name, dirty, arity} <- Native.Kernels.Build.kernels(), kernel <- [name, dirty] do
+          answer = apply(Native.Kernels, kernel, zeros(name, arity))
+          assert answer != :fallback, "#{kernel} answered :fallback"
+          assert match?({:fault, _}, answer) or answer == [], "#{kernel}: #{inspect(answer)}"
         end
       end
 

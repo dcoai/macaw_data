@@ -41,9 +41,8 @@ defmodule Macaw.Data.Native do
   # a constant, so the start of a build without the kernels never reaches the probe. Read of
   # `Build`, which has no NIF, so compiling this module never loads the kernels' library.
   @built Build.built?()
-  # The kernels this build's backend runs (`runs?/1`): every one under Zig, those ported so
-  # far under Rust (macaw_data#476).
-  @ported Build.ported()
+  # Every kernel, which either backend runs (`runs?/1`, macaw_data#480).
+  @kernels for {name, _dirty, _arity} <- Build.kernels(), do: name
   @sync_rows 8_192
   @finish_buckets 1_024
   @sync_entries 2_048
@@ -211,12 +210,11 @@ defmodule Macaw.Data.Native do
 
   @doc false
   # Whether this build's kernels are loaded and run kernel `name`, or every kernel of a list:
-  # every kernel under Zig; under Rust, those ported so far. A kernel its backend doesn't run
-  # answers `:fallback`, so its step runs the Elixir path. The suite asks this where a test
-  # holds a kernel, or a pipeline of them, to its own answer or cost.
+  # either backend runs every kernel. The suite asks this where a test holds a kernel, or a
+  # pipeline of them, to its own answer or cost; it goes with Zig (macaw_data#482).
   @spec runs?(atom() | [atom()]) :: boolean()
   def runs?(names) when is_list(names), do: Enum.all?(names, &runs?/1)
-  def runs?(name) when is_atom(name), do: loaded?() and name in @ported
+  def runs?(name) when is_atom(name), do: loaded?() and name in @kernels
 
   @doc """
   The most rows a kernel call works on a normal scheduler, 8,192, one canonical chunk: a
@@ -275,9 +273,7 @@ defmodule Macaw.Data.Native do
 
   @doc false
   # Kernel `name` called with `args` on `scheduler` (`scheduler/1`'s, `finish_scheduler/1`'s),
-  # its answer read through `answer/3`. Every kernel call is made here. A kernel this build's
-  # backend doesn't run (`runs?/1`) answers `:fallback`, which every caller reads as the
-  # Elixir path's to answer.
+  # its answer read through `answer/3`. Every kernel call is made here.
   @spec kernel(atom(), [term()], :normal | :dirty) :: term()
   def kernel(name, args, :normal), do: answer(name, apply(Kernels, name, args), args)
   def kernel(name, args, :dirty), do: answer(name, apply(Kernels, dirty(name), args), args)

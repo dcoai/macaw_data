@@ -13,6 +13,11 @@ rustler::atoms! {
     not_a_piece,
     unknown_form,
     out_of_memory,
+    dirty,
+    none,
+    all,
+    run,
+    rows,
 }
 
 /// What a kernel can't read (spec/04 §1.7, macaw_data#101): answered as `{:fault, reason}`,
@@ -184,6 +189,16 @@ impl<'c, T> Grow<'c, T> {
             .map_err(|_| Fault::OutOfMemory)?;
         allocs.live.set(allocs.live.get() + 1);
         Ok(Self { items, allocs })
+    }
+
+    /// A list of `len` copies of `value`, one block of exactly that room.
+    pub fn filled(len: usize, value: T, allocs: &'c Allocs) -> Result<Self, Fault>
+    where
+        T: Clone,
+    {
+        let mut grow = Self::new(len, allocs)?;
+        grow.items.resize(len, value);
+        Ok(grow)
     }
 
     /// `value` pushed, the block doubled first where it is full.
