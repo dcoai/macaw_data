@@ -4,7 +4,9 @@
 # toolchain bump is a deliberate commit.
 
 variables:
-  ELIXIR_IMAGE: hexpm/elixir:1.20.4-erlang-29.0.5-debian-bookworm-20260824-slim
+  # OTP 29.1.3, past the VM memory-safety fixes since 29.0.5 (#474, for #457); no hexpm image
+  # pairs it with Elixir 1.20.4, so Elixir is 1.20.5.
+  ELIXIR_IMAGE: hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim
 
 default:
   tags:
