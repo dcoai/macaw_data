@@ -117,10 +117,17 @@ defmodule Macaw.Data.Operations.LadderTest do
       # Partials at two levels merge at the coarser.
       [a, b | _] = Table.chunks(frame)
 
-      assert Ladder.combine(Ladder.partial(a, bound, 2, "m4"), Ladder.partial(b, bound, 4, "m4")) ==
+      assert Ladder.merged(
                Ladder.combine(
-                 Ladder.partial(a, bound, 4, "m4"),
+                 Ladder.partial(a, bound, 2, "m4"),
                  Ladder.partial(b, bound, 4, "m4")
+               )
+             ) ==
+               Ladder.merged(
+                 Ladder.combine(
+                   Ladder.partial(a, bound, 4, "m4"),
+                   Ladder.partial(b, bound, 4, "m4")
+                 )
                )
     end
   end
@@ -343,6 +350,28 @@ defmodule Macaw.Data.Operations.LadderTest do
       many = cost.(0)
       assert abs(many - few) <= 20, "ten buckets #{few}, thousands #{many}"
 
+      # Nor the chunks combined before them (macaw_data#486: each combine copied the views
+      # and pieces before it, so a fold of n chunks cost n squared).
+      one_row = wave(1_001) |> table() |> Storage.chunked(1)
+      [last | before] = one_row |> Table.chunks() |> Enum.reverse()
+      fold = before |> Enum.reverse() |> Enum.map(&Ladder.partial(&1, bound, 0, "m4"))
+      held = Enum.reduce(fold, &Ladder.combine(&2, &1))
+      pa = Ladder.partial(a, bound, 0, "m4")
+      pz = Ladder.partial(last, bound, 0, "m4")
+      {after_one, _} = Work.reductions(fn -> Ladder.combine(pa, pz) end)
+      {after_thousand, _} = Work.reductions(fn -> Ladder.combine(held, pz) end)
+
+      assert abs(after_thousand - after_one) <= 20,
+             "after one chunk #{after_one}, after a thousand #{after_thousand}"
+
+      # And read once, it is the partial each chunk's would make in place: its view, and its
+      # piece under the view's index.
+      {0, views, pieces} = Ladder.merged(Ladder.combine(held, pz))
+      assert views == Table.chunks(one_row)
+
+      each = Enum.with_index(fold ++ [pz], fn {0, [_view], [{0, piece}]}, v -> {v, piece} end)
+      assert pieces == each
+
       # Any tree over the same partials gives the same merged partial, so a cache may hold
       # merges of any grouping.
       seven = wave(3_000) |> table() |> Storage.chunked(431)
@@ -366,7 +395,8 @@ defmodule Macaw.Data.Operations.LadderTest do
             Enum.reduce(back, &Ladder.combine(&2, &1))
           )
 
-        assert left == right and left == middle
+        left = Ladder.merged(left)
+        assert left == Ladder.merged(right) and left == Ladder.merged(middle)
       end
     end
 
@@ -404,6 +434,7 @@ defmodule Macaw.Data.Operations.LadderTest do
           |> Table.chunks()
           |> Enum.map(&Ladder.partial(&1, bound, k, "m4"))
           |> Enum.reduce(&Ladder.combine(&2, &1))
+          |> Ladder.merged()
 
         [one] = input |> Storage.chunked(:one) |> Table.chunks()
         assert global_runs(merged) == global_runs(Ladder.partial(one, bound, k, "m4"))

@@ -39,7 +39,7 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
       |> Enum.map(&module.chunk(node, &1, bound))
       |> Enum.reduce(&Ladder.combine(&2, &1))
 
-    {Ladder.coarsen(merged, max(elem(merged, 0), bound.level)), bound}
+    {Ladder.merged(merged, bound.level), bound}
   end
 
   defp rows_gen do

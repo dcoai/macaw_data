@@ -360,8 +360,9 @@ defmodule Macaw.Data.Operations.Step do
     sorted column is kept;
   - **a combine:** folded in chunk order by the step's `combine/3`, associative, so any
     grouping of the same partials gives the same table, then answered by its `finish/3`,
-    given the input, the output's step key (the step's identity over the parts' keys) and
-    the context it declares, as the parts were given it;
+    given the input, the output's step key (the step's identity and the digest of the
+    parts' keys, taken once, so naming each output chunk by it costs a fixed-size term)
+    and the context it declares, as the parts were given it;
   - **global:** every partial, in chunk order, given to the step's `finish/3` with the
     same.
   """
@@ -389,9 +390,13 @@ defmodule Macaw.Data.Operations.Step do
     end
   end
 
+  # The parts' keys digested once (macaw_data#486): a finish names each output chunk by
+  # this key, and a chunk's derivation digests it, so a key holding every part's key made
+  # a finish keeping rows of n chunks cost n digests of n keys each.
   defp at(module, node, input, keys, context) do
     identity = output_identity(module, node, context)
-    %{input: input, key: {identity, keys}, context: Map.take(context, module.reads())}
+    key = {identity, Digest.term(keys)}
+    %{input: input, key: key, context: Map.take(context, module.reads())}
   end
 
   @doc """

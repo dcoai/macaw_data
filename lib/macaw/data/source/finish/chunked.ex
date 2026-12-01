@@ -8,7 +8,7 @@ defmodule Macaw.Data.Source.Finish.Chunked do
   # The answer is the whole reduction's (`Finish.reduce/5` without a cache). A series'
   # extent and row count decide its level as the step's `bind/3` decides it over the
   # series' own table; a chunk's partial depends on its rows, the scale's kind and the
-  # level alone; and partials merge exactly (`Ladder.combine/2`, `runs/1`). So the merged
+  # level alone; and partials merge exactly (`Ladder.combine/2`, `merged/2`, `runs/1`). So the merged
   # partial is the whole series', and the step's finish (`M4.refs/3`, `Lttb.refs/2`, or
   # their kernels) reads the same rows off it (spec/04 §4.5.1).
   #
@@ -257,7 +257,7 @@ defmodule Macaw.Data.Source.Finish.Chunked do
   # The rows the step's finish keeps off the merged partial, `{view, row}`: `m4`'s pixel
   # columns over the series' extent, `lttb`'s selection over its candidates.
   defp refs(M4, merged, extent, width, level, _field) do
-    merged = Ladder.coarsen(merged, max(elem(merged, 0), level))
+    merged = Ladder.merged(merged, level)
 
     case Ladder.m4_native(merged, extent, width) do
       :fallback -> {:ok, M4.refs(merged, extent, width)}
@@ -266,7 +266,7 @@ defmodule Macaw.Data.Source.Finish.Chunked do
   end
 
   defp refs(Lttb, merged, extent, n, level, field) do
-    merged = Ladder.coarsen(merged, max(elem(merged, 0), level))
+    merged = Ladder.merged(merged, level)
 
     if Ladder.lttb_holds?(merged, extent) do
       case Ladder.lttb_native(merged, n) do

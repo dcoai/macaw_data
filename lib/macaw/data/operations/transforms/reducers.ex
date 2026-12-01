@@ -92,7 +92,7 @@ defmodule Macaw.Data.Operations.Transforms.Lttb do
 
       true ->
         {_k, views, _pieces} =
-          merged = Ladder.coarsen(merged, max(elem(merged, 0), bound.level))
+          merged = Ladder.merged(merged, bound.level)
 
         if Ladder.lttb_holds?(merged, bound.extent) do
           refs =
@@ -252,7 +252,7 @@ defmodule Macaw.Data.Operations.Transforms.M4 do
 
   def finish(%{"width" => width} = node, merged, %{input: input, key: key} = at) do
     bound = bind(node, input, at.context)
-    {_k, views, _pieces} = merged = Ladder.coarsen(merged, max(elem(merged, 0), bound.level))
+    {_k, views, _pieces} = merged = Ladder.merged(merged, bound.level)
 
     refs =
       case Ladder.m4_native(merged, bound.extent, width) do

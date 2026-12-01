@@ -77,18 +77,21 @@ defmodule Macaw.Data.OnBaseTest do
                 "1adbe7968ec474750fc9da9543931389ff8fc8eb46e6e0b461c32e2a990981df"}
              ]
 
+      # A step's output is named by its step key, which macaw_data#486 changed on purpose:
+      # the parts' keys are digested once into it, no longer held whole, so these two moved
+      # then (from 6fd11435…/cb9f34fd… and a6a08962…/6947992…), the encoding unchanged.
       {:ok, sorted} = Operations.apply(registry, [%{op: "sort", field: "x"}], source)
 
       assert chunks(sorted) == [
-               {{:combined, "6fd114350371b81c418c04ce1a5aaba2430f382cdedac70369f70e2ec995886f"},
-                "cb9f34fd61ce10d80b5ad60d461947399b87afe96ad1bfb79d5efc8e8cea7276"}
+               {{:combined, "86b85d591248ee9c39f6dd6df799ec18832eac7dab3b026e65c653a3b9af4fff"},
+                "94c6af5870523dbc107eb4ff14d4d5144c1d43fdb788f325de8f9e109ce28628"}
              ]
 
       {:ok, summed} = Operations.apply(registry, [%{op: "cumulative", field: "x"}], source)
 
       assert chunks(summed) == [
-               {{:combined, "a6a0896237c23075654109526ef254d645e22bb6874b8f5c704b2549bd95a7f1"},
-                "6947992101ea35654d317b7ab90a2a5b9799adad384a5bb8b999a66af31bc33c"}
+               {{:combined, "05706d8b404ebce11e596bcb6a90acea513334d6ef3ae39a9f63d487810ae116"},
+                "127566b4b7710c3a18d5d83df9c7d52f5aba92054d82d14a150fd811e0276ddd"}
              ]
     end
 

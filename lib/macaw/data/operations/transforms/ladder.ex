@@ -73,6 +73,13 @@ defmodule Macaw.Data.Operations.Transforms.Ladder do
   @typedoc "A partial: its level, the views its pieces index, and a piece a view, in order."
   @type partial :: {integer(), [Table.view()], [piece()]}
 
+  @typedoc """
+  Partials combined and not yet read (`combine/2`): a partial, or `{:combined, k, views,
+  tree}`, the coarsest level, the number of views, and the two sides in order. `merged/2`
+  reads it as one partial.
+  """
+  @type combined :: partial() | {:combined, integer(), non_neg_integer(), tuple(), tuple()}
+
   # -- binding ------------------------------------------------------------------------------
 
   @doc """
@@ -524,17 +531,54 @@ defmodule Macaw.Data.Operations.Transforms.Ladder do
 
   @doc """
   Two partials merged, the first's chunks before the second's, at the coarser of their
-  levels: the views and the pieces concatenated, the second's view indexes moved past the
-  first's. No bucket is read, so a combine costs the chunks, never the buckets; a run or
-  a gap continuing across the chunk edge, and a bucket straddling it, are joined once, by
-  `runs/1`. Any grouping of the same partials gives the same partial.
+  levels, as `merged/2` reads them: the views and the pieces concatenated, the second's
+  view indexes moved past the first's. A combine only joins the two sides, so it costs a
+  constant whatever the buckets or the chunks either holds, and folding n partials costs
+  n (macaw_data#486); `merged/2` flattens them once, coarsening each piece once to the
+  final level. A run or a gap continuing across the chunk edge, and a bucket straddling
+  it, are joined once, by `runs/1`. Any grouping of the same partials reads as the same
+  partial.
   """
-  @spec combine(partial(), partial()) :: partial()
-  def combine({ka, views_a, pieces_a}, {kb, views_b, pieces_b}) do
-    k = max(ka, kb)
-    by = length(views_a)
-    moved = for {v, segments} <- coarsen_pieces(pieces_b, kb, k), do: {v + by, segments}
-    {k, views_a ++ views_b, coarsen_pieces(pieces_a, ka, k) ++ moved}
+  @spec combine(combined(), combined()) :: combined()
+  def combine(a, b) do
+    {ka, na} = level_views(a)
+    {kb, nb} = level_views(b)
+    {:combined, max(ka, kb), na + nb, a, b}
+  end
+
+  defp level_views({:combined, k, n, _a, _b}), do: {k, n}
+  defp level_views({k, views, _pieces}), do: {k, length(views)}
+
+  @doc """
+  Combined partials (`combine/2`) read as one partial at the coarser of their level and
+  `level` (`nil`: theirs): every view in order, each piece's view index moved past the
+  views before it and its buckets folded once into that level (`coarsen/2`). One pass
+  over the sides, however they were grouped.
+  """
+  @spec merged(combined(), integer() | nil) :: partial()
+  def merged(combined, level \\ nil) do
+    {k, _n} = level_views(combined)
+    k = if level, do: max(k, level), else: k
+    {views, pieces} = flatten([combined], k, 0, [], [])
+    {k, views, pieces}
+  end
+
+  # The sides in order, left first, off an explicit stack (a fold of n partials is n deep):
+  # views and pieces gathered newest first, reversed once.
+  defp flatten([], _k, _at, views, pieces),
+    do: {Enum.reverse(views), Enum.reverse(pieces)}
+
+  defp flatten([{:combined, _k, _n, a, b} | rest], k, at, views, pieces),
+    do: flatten([a, b | rest], k, at, views, pieces)
+
+  defp flatten([{kp, vs, ps} | rest], k, at, views, pieces) do
+    pieces =
+      ps
+      |> coarsen_pieces(kp, k)
+      |> Enum.reduce(pieces, fn {v, piece}, acc -> [{v + at, piece} | acc] end)
+
+    {views, at} = Enum.reduce(vs, {views, at}, fn view, {acc, n} -> {[view | acc], n + 1} end)
+    flatten(rest, k, at, views, pieces)
   end
 
   @doc """
