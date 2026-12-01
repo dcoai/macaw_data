@@ -6,9 +6,9 @@ use rustler::{Encoder, Env, Term};
 use crate::buffers::{Allocs, Fault, Grow, Slot, bit, bytes, fallback, fresh, put};
 
 /// `Ladder.Packed`'s sizes: the header, a segment's head and a bucket's record.
-const PACKED_HEADER: usize = 8;
-const PACKED_HEAD: usize = 8;
-const PACKED_BUCKET: usize = 8 + 4 * (4 + 8 + 8);
+pub const PACKED_HEADER: usize = 8;
+pub const PACKED_HEAD: usize = 8;
+pub const PACKED_BUCKET: usize = 8 + 4 * (4 + 8 + 8);
 
 /// The ladder's arguments, as the NIF takes them.
 pub struct Args<'a> {
@@ -77,7 +77,7 @@ struct Buffers<'b> {
 }
 
 /// 2^63, exactly: the bound of an integer the quotient's floor converts to.
-const TWO_63: f64 = f64::from_bits(0x43E0_0000_0000_0000);
+pub const TWO_63: f64 = f64::from_bits(0x43E0_0000_0000_0000);
 
 /// A value of the scale's space: an integer where it stays one, else a float, as the Elixir
 /// path's `space/3` answers it.

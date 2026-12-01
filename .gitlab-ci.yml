@@ -176,7 +176,7 @@ rust-lint:
     - cd native/macaw_data_kernels
     - cargo fmt --check
     - cargo clippy --locked --all-targets -- -D warnings
-    - cargo clippy --locked --all-targets --features probes -- -D warnings
+    - cargo clippy --locked --all-targets --all-features -- -D warnings
     - cargo test --locked
 
 # With the toolchain, under `native: :required`: a kernel that fails to build or load fails

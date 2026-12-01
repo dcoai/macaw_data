@@ -13,7 +13,7 @@ fn panic_probe(n: usize) -> u32 {
 use rustler::{Encoder, Env, Term};
 
 use crate::buffers::{Allocs, Fault, answer};
-use crate::ladder;
+use crate::{finish, ladder};
 
 // -- the allocation probes (macaw_data#101) ------------------------------------------------
 //
@@ -119,5 +119,68 @@ fn ladder_timed<'a>(
     };
     timed(env, || {
         answer(env, ladder::ladder(env, &args, &Allocs::new(0)))
+    })
+}
+
+#[rustler::nif]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel's own arguments, and fail_at"
+)]
+fn m4_finish_probe<'a>(
+    env: Env<'a>,
+    fail_at: usize,
+    pieces: Term<'a>,
+    k: i64,
+    extent: u8,
+    lo: Term<'a>,
+    hi: Term<'a>,
+    width: i64,
+) -> Term<'a> {
+    let args = finish::M4Args {
+        k,
+        extent,
+        lo,
+        hi,
+        width,
+    };
+    probed(env, fail_at, |allocs| {
+        finish::m4_finish(env, pieces, &args, allocs)
+    })
+}
+
+#[rustler::nif]
+fn lttb_finish_probe<'a>(env: Env<'a>, fail_at: usize, pieces: Term<'a>, n: i64) -> Term<'a> {
+    probed(env, fail_at, |allocs| {
+        finish::lttb_finish(env, pieces, n, allocs)
+    })
+}
+
+#[rustler::nif]
+fn m4_finish_timed<'a>(
+    env: Env<'a>,
+    pieces: Term<'a>,
+    k: i64,
+    extent: u8,
+    lo: Term<'a>,
+    hi: Term<'a>,
+    width: i64,
+) -> Term<'a> {
+    let args = finish::M4Args {
+        k,
+        extent,
+        lo,
+        hi,
+        width,
+    };
+    timed(env, || {
+        answer(env, finish::m4_finish(env, pieces, &args, &Allocs::new(0)))
+    })
+}
+
+#[rustler::nif]
+fn lttb_finish_timed<'a>(env: Env<'a>, pieces: Term<'a>, n: i64) -> Term<'a> {
+    timed(env, || {
+        answer(env, finish::lttb_finish(env, pieces, n, &Allocs::new(0)))
     })
 }

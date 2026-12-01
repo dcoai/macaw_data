@@ -17,6 +17,11 @@ build = "build.rs"
 crate-type = ["cdylib"]
 
 [features]
+# The BEAM's own allocators (`enif_alloc`) for every allocation the kernels make, as the
+# Zig kernels' are: they keep memory between calls, where the system allocator maps and
+# unmaps a large block on every call, and pays its page faults again (macaw_data#479). On
+# in every build the Elixir side makes; off for `cargo test`, which runs outside a BEAM.
+beam = ["rustler/allocator"]
 # The suite's probes (spec/04 §1.7): built only under `config :macaw_data, native_probes:
 # true`, this project's test configuration, as the Zig kernels' are, so an adopter's build
 # exports none.

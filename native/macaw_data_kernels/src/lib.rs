@@ -14,11 +14,13 @@
 //! - `buffers.rs`: binaries in place, bitmaps, little-endian reads, the answers' faults,
 //!   growing lists counted by the call's allocations, the one fresh binary;
 //! - `ladder.rs`: the ladder partial (spec/04 §4.5.1);
+//! - `finish.rs`: m4's columns and lttb's selection over packed pieces (§4.5.4);
 //! - `extremes.rs`: a column's first least and greatest slot (spec/02 §2.2);
 //! - `probes.rs`: the suite's probes, built only with the `probes` feature.
 
 mod buffers;
 mod extremes;
+mod finish;
 mod ladder;
 #[cfg(feature = "probes")]
 mod probes;
@@ -141,6 +143,60 @@ fn ladder_dirty<'a>(
         k,
     };
     answer(env, ladder::ladder(env, &args, &Allocs::new(0)))
+}
+
+/// `M4.finish/3`'s refs from the merged partial's pieces (`finish.rs`).
+#[rustler::nif(name = "m4_finish")]
+fn m4_finish_normal<'a>(
+    env: Env<'a>,
+    pieces: Term<'a>,
+    k: i64,
+    extent: u8,
+    lo: Term<'a>,
+    hi: Term<'a>,
+    width: i64,
+) -> Term<'a> {
+    let args = finish::M4Args {
+        k,
+        extent,
+        lo,
+        hi,
+        width,
+    };
+    answer(env, finish::m4_finish(env, pieces, &args, &Allocs::new(0)))
+}
+
+/// `m4_finish` on a dirty CPU scheduler.
+#[rustler::nif(name = "m4_finish_dirty", schedule = "DirtyCpu")]
+fn m4_finish_dirty<'a>(
+    env: Env<'a>,
+    pieces: Term<'a>,
+    k: i64,
+    extent: u8,
+    lo: Term<'a>,
+    hi: Term<'a>,
+    width: i64,
+) -> Term<'a> {
+    let args = finish::M4Args {
+        k,
+        extent,
+        lo,
+        hi,
+        width,
+    };
+    answer(env, finish::m4_finish(env, pieces, &args, &Allocs::new(0)))
+}
+
+/// `Lttb.finish/3`'s refs from the merged partial's pieces (`finish.rs`).
+#[rustler::nif(name = "lttb_finish")]
+fn lttb_finish_normal<'a>(env: Env<'a>, pieces: Term<'a>, n: i64) -> Term<'a> {
+    answer(env, finish::lttb_finish(env, pieces, n, &Allocs::new(0)))
+}
+
+/// `lttb_finish` on a dirty CPU scheduler.
+#[rustler::nif(name = "lttb_finish_dirty", schedule = "DirtyCpu")]
+fn lttb_finish_dirty<'a>(env: Env<'a>, pieces: Term<'a>, n: i64) -> Term<'a> {
+    answer(env, finish::lttb_finish(env, pieces, n, &Allocs::new(0)))
 }
 
 rustler::init!("Elixir.Macaw.Data.Native.Kernels");

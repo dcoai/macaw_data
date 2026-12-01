@@ -33,7 +33,10 @@ defmodule Macaw.Data.Native.Kernels.Build do
     {:take_bits, :take_bits_dirty, 2},
     {:extremes, :extremes_dirty, 5}
   ]
-  @ported %{zig: Enum.map(@kernels, &elem(&1, 0)), rust: [:extremes, :ladder]}
+  @ported %{
+    zig: Enum.map(@kernels, &elem(&1, 0)),
+    rust: [:extremes, :ladder, :m4_finish, :lttb_finish]
+  }
 
   @sources if(@backend == :rust,
              do: Path.join([Toolchain.crate(), "src", "*.rs"]),
@@ -168,7 +171,8 @@ case {Build.backend(), Build.decision()} do
       # kernels' ReleaseSafe keeps (the crate's Cargo.toml). Cargo writes under this build's
       # own path (`Toolchain.cargo_target/1`). The probes are a cargo feature, on under
       # `native_probes: true` as the Zig kernels' are, so the NIFs the library holds are the
-      # functions below, which its load requires.
+      # functions below, which its load requires. `beam` routes every allocation through the
+      # BEAM's allocators, as the Zig kernels' (Cargo.toml).
       {:ok, cargo} = Build.toolchain()
 
       use Rustler,
@@ -177,7 +181,7 @@ case {Build.backend(), Build.decision()} do
         path: Toolchain.crate(),
         cargo: {:bin, cargo},
         mode: :release,
-        features: if(Build.probes?(), do: ["probes"], else: []),
+        features: if(Build.probes?(), do: ["beam", "probes"], else: ["beam"]),
         env: [{"CARGO_TARGET_DIR", Toolchain.cargo_target(Mix.Project.build_path())}]
 
       # Each `_dirty` kernel is its namesake on a dirty CPU scheduler (lib.rs), for a call past
@@ -203,6 +207,19 @@ case {Build.backend(), Build.decision()} do
       @doc false
       def ladder_dirty(_xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
         do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def m4_finish(_pieces, _k, _extent, _lo, _hi, _width), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def m4_finish_dirty(_pieces, _k, _extent, _lo, _hi, _width),
+        do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def lttb_finish(_pieces, _n), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def lttb_finish_dirty(_pieces, _n), do: :erlang.nif_error(:not_loaded)
 
       # A kernel not yet ported (`Build.ported/0`) is a function here, on either scheduler,
       # that answers `:fallback`, as a kernel does where the Elixir path answers: its step
@@ -233,6 +250,20 @@ case {Build.backend(), Build.decision()} do
         @doc false
         def ladder_timed(_xf, _xd, _xv, _yf, _yd, _yv, _first, _count, _kind, _k),
           do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def m4_finish_probe(_fail_at, _pieces, _k, _extent, _lo, _hi, _width),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def lttb_finish_probe(_fail_at, _pieces, _n), do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def m4_finish_timed(_pieces, _k, _extent, _lo, _hi, _width),
+          do: :erlang.nif_error(:not_loaded)
+
+        @doc false
+        def lttb_finish_timed(_pieces, _n), do: :erlang.nif_error(:not_loaded)
       end
     end
 
