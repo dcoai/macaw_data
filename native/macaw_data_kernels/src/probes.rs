@@ -323,6 +323,9 @@ fn filter_mask_timed<'a>(
     })
 }
 
+// A gather allocates only for indexes it is given as a list, which it collects
+// (macaw_data#484): its allocation probes give it one.
+
 #[rustler::nif]
 fn take_probe<'a>(
     env: Env<'a>,
@@ -330,19 +333,10 @@ fn take_probe<'a>(
     data: Term<'a>,
     width: usize,
     indexes: Term<'a>,
+    base: usize,
 ) -> Term<'a> {
     probed(env, fail_at, |allocs| {
-        filter::take(env, data, width, indexes, allocs)
-    })
-}
-
-#[rustler::nif]
-fn take_timed<'a>(env: Env<'a>, data: Term<'a>, width: usize, indexes: Term<'a>) -> Term<'a> {
-    timed(env, || {
-        answer(
-            env,
-            filter::take(env, data, width, indexes, &Allocs::new(0)),
-        )
+        filter::take(env, data, width, indexes, base, allocs)
     })
 }
 
@@ -352,18 +346,35 @@ fn take_bits_probe<'a>(
     fail_at: usize,
     bitmap: Term<'a>,
     indexes: Term<'a>,
+    base: usize,
 ) -> Term<'a> {
     probed(env, fail_at, |allocs| {
-        filter::take_bits(env, bitmap, indexes, allocs)
+        filter::take_bits(env, bitmap, indexes, base, allocs)
     })
 }
 
 #[rustler::nif]
-fn take_bits_timed<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>) -> Term<'a> {
+fn take_timed<'a>(
+    env: Env<'a>,
+    data: Term<'a>,
+    width: usize,
+    indexes: Term<'a>,
+    base: usize,
+) -> Term<'a> {
     timed(env, || {
         answer(
             env,
-            filter::take_bits(env, bitmap, indexes, &Allocs::new(0)),
+            filter::take(env, data, width, indexes, base, &Allocs::new(0)),
+        )
+    })
+}
+
+#[rustler::nif]
+fn take_bits_timed<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>, base: usize) -> Term<'a> {
+    timed(env, || {
+        answer(
+            env,
+            filter::take_bits(env, bitmap, indexes, base, &Allocs::new(0)),
         )
     })
 }

@@ -56,7 +56,7 @@ defmodule Macaw.Data.Table.Column do
   # struct field: `macaw.zoned`'s, or `macaw.precise`'s beside a UTC or naive instant).
 
   alias Macaw.Data.Native
-  alias Macaw.Data.Table.{Bitmap, Digest}
+  alias Macaw.Data.Table.{Bitmap, Digest, Indexes}
   alias Macaw.Data.Table.Column.{Point, Terms}
 
   @typedoc "A column's storage, one of the forms above."
@@ -703,47 +703,71 @@ defmodule Macaw.Data.Table.Column do
   # (`Macaw.Data.Source.Order.instant/1`), its buffer holding exactly those (a naive
   # column's by its wall clock) or days since 1970 (a date's midnight), under an ordering,
   # `:eq` or `:ne`, a missing value passing `:ne` alone. `:general` for any other column,
-  # test or value, which a caller reads value by value.
+  # test or value, which a caller reads value by value. `into: :packed` answers the rows
+  # packed (`Indexes`), as the filter gathers them, built as they are found with no list
+  # (macaw_data#484); `:list`, the default, a list.
   @compares [:lt, :lte, :gt, :gte, :eq, :ne]
-  @spec where(t(), non_neg_integer(), atom(), term()) :: {:ok, [non_neg_integer()]} | :general
-  def where({form, data, validity}, n, test, value)
+  @spec where(t(), non_neg_integer(), atom(), term(), :list | :packed) ::
+          {:ok, [non_neg_integer()] | binary()} | :general
+  def where(column, n, test, value, into \\ :list)
+
+  def where({form, data, validity}, n, test, value, into)
       when form in [:int64, :float64] and test in [:lt, :lte, :gt, :gte] and is_number(value) do
-    if Bitmap.all?(validity, n), do: {:ok, where(form, test, data, value, 0, [])}, else: :general
+    if Bitmap.all?(validity, n),
+      do: {:ok, where(form, test, data, value, 0, acc(into))},
+      else: :general
   end
 
-  def where({form, us, validity, _precision}, n, test, instant)
+  def where({form, us, validity, _precision}, n, test, instant, into)
       when form in [:utc, :naive] and test in @compares and is_integer(instant),
-      do: {:ok, instants(us, valid(validity, n), test, instant)}
+      do: {:ok, instants(us, valid(validity, n), test, instant, acc(into))}
 
-  def where({:zoned, us, validity, _precision, _zones, _codes}, n, test, instant)
+  def where({:zoned, us, validity, _precision, _zones, _codes}, n, test, instant, into)
       when test in @compares and is_integer(instant),
-      do: {:ok, instants(us, valid(validity, n), test, instant)}
+      do: {:ok, instants(us, valid(validity, n), test, instant, acc(into))}
 
-  def where({:date, days, validity}, n, test, instant)
+  def where({:date, days, validity}, n, test, instant, into)
       when test in @compares and is_integer(instant),
-      do: {:ok, days(test, days, valid(validity, n), instant, 0, [])}
+      do: {:ok, days(test, days, valid(validity, n), instant, 0, acc(into))}
 
-  def where(_column, _n, _test, _value), do: :general
+  def where(_column, _n, _test, _value, _into), do: :general
 
-  defp instants(us, :all, test, x), do: where(:int64, test, us, x, 0, [])
-  defp instants(us, bits, test, x), do: present(test, us, bits, x, 0, [])
+  defp acc(:list), do: []
+  defp acc(:packed), do: <<>>
+
+  defp instants(us, :all, test, x, acc), do: where(:int64, test, us, x, 0, acc)
+  defp instants(us, bits, test, x, acc), do: present(test, us, bits, x, 0, acc)
+
+  # A row kept: consed to a list, or appended to packed indexes (`Indexes`) in place, the
+  # caller's choice of accumulator; either costs the scan no call.
+  defmacrop kept(acc, i) do
+    quote do
+      case unquote(acc) do
+        acc when is_list(acc) -> [unquote(i) | acc]
+        acc -> <<acc::binary, unquote(i)::little-32>>
+      end
+    end
+  end
+
+  defp done(acc) when is_list(acc), do: :lists.reverse(acc)
+  defp done(acc), do: acc
 
   # An int64 buffer's slots compared where the validity bit is set; `ne` passes a missing
   # slot too, as the negation of `eq`.
   for {test, op} <- [lt: :<, lte: :<=, gt: :>, gte: :>=, eq: :==] do
     defp present(unquote(test), <<v::signed-little-64, rest::binary>>, [1 | bits], x, i, acc)
          when unquote(op)(v, x),
-         do: present(unquote(test), rest, bits, x, i + 1, [i | acc])
+         do: present(unquote(test), rest, bits, x, i + 1, kept(acc, i))
   end
 
   defp present(:ne, <<v::signed-little-64, rest::binary>>, [bit | bits], x, i, acc)
        when bit == 0 or v != x,
-       do: present(:ne, rest, bits, x, i + 1, [i | acc])
+       do: present(:ne, rest, bits, x, i + 1, kept(acc, i))
 
   defp present(test, <<_::64, rest::binary>>, [_ | bits], x, i, acc),
     do: present(test, rest, bits, x, i + 1, acc)
 
-  defp present(_test, _rest, [], _x, _i, acc), do: :lists.reverse(acc)
+  defp present(_test, _rest, [], _x, _i, acc), do: done(acc)
 
   # A date32 buffer's days, each at its midnight in Unix microseconds, compared where the
   # validity bit is set (`:all`, every slot); `ne` passes a missing slot too.
@@ -751,17 +775,17 @@ defmodule Macaw.Data.Table.Column do
   for {test, op} <- [lt: :<, lte: :<=, gt: :>, gte: :>=, eq: :==] do
     defp days(unquote(test), <<d::signed-little-32, rest::binary>>, bits, x, i, acc)
          when (bits == :all or hd(bits) == 1) and unquote(op)(d * @day_us, x),
-         do: days(unquote(test), rest, tail(bits), x, i + 1, [i | acc])
+         do: days(unquote(test), rest, tail(bits), x, i + 1, kept(acc, i))
   end
 
   defp days(:ne, <<d::signed-little-32, rest::binary>>, bits, x, i, acc)
        when (bits != :all and hd(bits) == 0) or d * @day_us != x,
-       do: days(:ne, rest, tail(bits), x, i + 1, [i | acc])
+       do: days(:ne, rest, tail(bits), x, i + 1, kept(acc, i))
 
   defp days(test, <<_::32, rest::binary>>, bits, x, i, acc),
     do: days(test, rest, tail(bits), x, i + 1, acc)
 
-  defp days(_test, <<>>, _bits, _x, _i, acc), do: :lists.reverse(acc)
+  defp days(_test, <<>>, _bits, _x, _i, acc), do: done(acc)
 
   defp tail(:all), do: :all
   defp tail([_ | bits]), do: bits
@@ -769,17 +793,17 @@ defmodule Macaw.Data.Table.Column do
   for {test, op} <- [lt: :<, lte: :<=, gt: :>, gte: :>=, eq: :==, ne: :!=] do
     defp where(:float64, unquote(test), <<v::float-little-64, rest::binary>>, x, i, acc)
          when unquote(op)(v, x),
-         do: where(:float64, unquote(test), rest, x, i + 1, [i | acc])
+         do: where(:float64, unquote(test), rest, x, i + 1, kept(acc, i))
 
     defp where(:int64, unquote(test), <<v::signed-little-64, rest::binary>>, x, i, acc)
          when unquote(op)(v, x),
-         do: where(:int64, unquote(test), rest, x, i + 1, [i | acc])
+         do: where(:int64, unquote(test), rest, x, i + 1, kept(acc, i))
   end
 
   defp where(form, test, <<_::64, rest::binary>>, x, i, acc),
     do: where(form, test, rest, x, i + 1, acc)
 
-  defp where(_form, _test, <<>>, _x, _i, acc), do: :lists.reverse(acc)
+  defp where(_form, _test, <<>>, _x, _i, acc), do: done(acc)
 
   @doc false
   # The `n` instants of a packed time column (`:utc`, `:zoned`, `:naive`, `:date`), in
@@ -1157,46 +1181,59 @@ defmodule Macaw.Data.Table.Column do
   defdelegate gather_across(sources, picks), to: Macaw.Data.Table.Column.Gather, as: :across
 
   @doc false
-  # The values at `indexes` (ascending or not, repeats allowed), as a column of the same
-  # form: each buffer's slots copied by runs of consecutive indexes, each bitmap's bits
-  # read and packed again. A dictionary, a union's children and a zoned column's zones
-  # are kept as they are, so codes and offsets still point into them (spec/04 §1.4).
-  @spec gather(t(), [non_neg_integer()]) :: t()
-  def gather({:list, values}, indexes) do
+  # The values at `indexes` (ascending or not, repeats allowed), each with `base` added, as
+  # a column of the same form: each buffer's slots copied by runs of consecutive indexes,
+  # each bitmap's bits read and packed again. A dictionary, a union's children and a zoned
+  # column's zones are kept as they are, so codes and offsets still point into them (spec/04
+  # §1.4). The indexes are packed, one binary of little-endian u32 read in place by the
+  # kernels and the Elixir path with no list cell an index (macaw_data#484), or a list as a
+  # step computed in Elixir holds them, read as it is (`Indexes`).
+  @spec gather(t(), Indexes.t(), non_neg_integer()) :: t()
+  def gather(column, indexes, base \\ 0)
+
+  def gather({:list, values}, indexes, base) do
     tuple = List.to_tuple(values)
-    {:list, Enum.map(indexes, &elem(tuple, &1))}
+    {:list, for(i <- Indexes.to_list(indexes, base), do: elem(tuple, i))}
   end
 
-  def gather({form, data, validity}, indexes) when form in [:int64, :float64],
-    do: {form, take(data, 8, indexes), Bitmap.take(validity, indexes, div(byte_size(data), 8))}
-
-  def gather({:date, data, validity}, indexes),
-    do: {:date, take(data, 4, indexes), Bitmap.take(validity, indexes, div(byte_size(data), 4))}
-
-  def gather({:bool, values, validity}, indexes),
-    do: {:bool, Bitmap.take(values, indexes, nil), Bitmap.take(validity, indexes, nil)}
-
-  def gather({:integral, data, validity, integral}, indexes),
+  def gather({form, data, validity}, indexes, base) when form in [:int64, :float64],
     do:
-      {:integral, take(data, 8, indexes), Bitmap.take(validity, indexes, div(byte_size(data), 8)),
-       Bitmap.take(integral, indexes, nil)}
+      {form, take(data, 8, indexes, base),
+       Bitmap.take(validity, indexes, div(byte_size(data), 8), base)}
 
-  def gather({:union, types, offsets, ints, floats}, indexes),
-    do: {:union, take(types, 1, indexes), take(offsets, 4, indexes), ints, floats}
-
-  def gather({form, us, validity, precision}, indexes) when form in [:utc, :naive],
+  def gather({:date, data, validity}, indexes, base),
     do:
-      {form, take(us, 8, indexes), Bitmap.take(validity, indexes, div(byte_size(us), 8)),
-       take_precision(precision, indexes)}
+      {:date, take(data, 4, indexes, base),
+       Bitmap.take(validity, indexes, div(byte_size(data), 4), base)}
 
-  def gather({:zoned, us, validity, precision, zones, codes}, indexes) do
-    {:zoned, take(us, 8, indexes), Bitmap.take(validity, indexes, div(byte_size(us), 8)),
-     take_precision(precision, indexes), zones, take(codes, 4, indexes)}
+  def gather({:bool, values, validity}, indexes, base),
+    do:
+      {:bool, Bitmap.take(values, indexes, nil, base), Bitmap.take(validity, indexes, nil, base)}
+
+  def gather({:integral, data, validity, integral}, indexes, base),
+    do:
+      {:integral, take(data, 8, indexes, base),
+       Bitmap.take(validity, indexes, div(byte_size(data), 8), base),
+       Bitmap.take(integral, indexes, nil, base)}
+
+  def gather({:union, types, offsets, ints, floats}, indexes, base),
+    do: {:union, take(types, 1, indexes, base), take(offsets, 4, indexes, base), ints, floats}
+
+  def gather({form, us, validity, precision}, indexes, base) when form in [:utc, :naive],
+    do:
+      {form, take(us, 8, indexes, base),
+       Bitmap.take(validity, indexes, div(byte_size(us), 8), base),
+       take_precision(precision, indexes, base)}
+
+  def gather({:zoned, us, validity, precision, zones, codes}, indexes, base) do
+    {:zoned, take(us, 8, indexes, base),
+     Bitmap.take(validity, indexes, div(byte_size(us), 8), base),
+     take_precision(precision, indexes, base), zones, take(codes, 4, indexes, base)}
   end
 
-  def gather({form, offsets, data, validity}, indexes) when form in [:text, :binary] do
+  def gather({form, offsets, data, validity}, indexes, base) when form in [:text, :binary] do
     {parts, ends, _at} =
-      Enum.reduce(runs(indexes), {[], [], 0}, fn
+      Enum.reduce(Indexes.runs(indexes, base), {[], [], 0}, fn
         # One slot, as most are in a reorder: its two offsets read in one match.
         {first, 1}, {parts, ends, at} ->
           skip = first * 4
@@ -1220,55 +1257,85 @@ defmodule Macaw.Data.Table.Column do
 
     {form, IO.iodata_to_binary([<<0::32>> | Enum.reverse(ends)]),
      IO.iodata_to_binary(Enum.reverse(parts)),
-     Bitmap.take(validity, indexes, div(byte_size(offsets), 4) - 1)}
+     Bitmap.take(validity, indexes, div(byte_size(offsets), 4) - 1, base)}
   end
 
-  def gather({:dictionary, codes, validity, dictionary, booleans}, indexes) do
+  def gather({:dictionary, codes, validity, dictionary, booleans}, indexes, base) do
     booleans =
       case booleans do
-        nil -> nil
-        {kinds, values} -> {Bitmap.take(kinds, indexes, nil), Bitmap.take(values, indexes, nil)}
+        nil ->
+          nil
+
+        {kinds, values} ->
+          {Bitmap.take(kinds, indexes, nil, base), Bitmap.take(values, indexes, nil, base)}
       end
 
-    {:dictionary, take(codes, 4, indexes),
-     Bitmap.take(validity, indexes, div(byte_size(codes), 4)), dictionary, booleans}
+    {:dictionary, take(codes, 4, indexes, base),
+     Bitmap.take(validity, indexes, div(byte_size(codes), 4), base), dictionary, booleans}
   end
 
-  def gather({:point, _xs, _ys, _validity} = column, indexes), do: Point.gather(column, indexes)
+  def gather({:point, _xs, _ys, _validity} = column, indexes, base),
+    do: Point.gather(column, indexes, base)
 
-  def gather({:terms, codes, validity, terms}, indexes),
+  def gather({:terms, codes, validity, terms}, indexes, base),
     do:
-      {:terms, take(codes, 4, indexes), Bitmap.take(validity, indexes, div(byte_size(codes), 4)),
-       terms}
+      {:terms, take(codes, 4, indexes, base),
+       Bitmap.take(validity, indexes, div(byte_size(codes), 4), base), terms}
 
-  # The `width`-byte slots at `indexes`: by the native kernel where the kernels are loaded
-  # (spec/04 §4.1.1), on a dirty scheduler past `Native.sync_rows/0` slots; else copied a
-  # run of consecutive slots at a time.
-  defp take(data, width, [_ | _] = indexes) do
+  # The `width`-byte slots at `indexes`, `base` added to each: by the native kernel where the
+  # kernels are loaded (spec/04 §4.1.1), on a dirty scheduler past `Native.sync_rows/0`
+  # slots; else copied a run of consecutive slots at a time.
+  defp take(data, width, indexes, base) when indexes != <<>> and indexes != [] do
     if Native.active?() do
-      case Native.kernel(:take, [data, width, indexes], Native.scheduler(length(indexes))) do
-        :fallback -> take_elixir(data, width, indexes)
+      args = [data, width, indexes, base]
+
+      case Native.kernel(:take, args, Native.scheduler(Indexes.count(indexes))) do
+        :fallback -> take_elixir(data, width, indexes, base)
         slots -> slots
       end
     else
-      take_elixir(data, width, indexes)
+      take_elixir(data, width, indexes, base)
     end
   end
 
-  defp take(data, width, indexes), do: take_elixir(data, width, indexes)
+  defp take(_data, _width, _indexes, _base), do: <<>>
 
-  # One pass over the indexes, each run of consecutive slots appended to the output as one
-  # part when the run ends, so a reorder costs one step a slot and a run one part
-  # (macaw_data#140); appending to a binary the process owns grows it in place.
-  defp take_elixir(_data, _width, []), do: <<>>
-  defp take_elixir(data, width, [i | rest]), do: take_runs(data, width, rest, i, 1, <<>>)
+  # One pass over the indexes, read in place, each run of consecutive slots appended to the
+  # output as one part when the run ends, so a reorder costs one step a slot and a run one
+  # part (macaw_data#140); appending to a binary the process owns grows it in place.
+  defp take_elixir(_data, _width, <<>>, _base), do: <<>>
 
-  defp take_runs(data, width, [j | rest], first, n, acc) when j == first + n,
-    do: take_runs(data, width, rest, first, n + 1, acc)
+  defp take_elixir(data, width, [i | rest], 0),
+    do: take_list_runs(data, width, rest, i, 1, <<>>)
 
-  defp take_runs(data, width, [j | rest], first, n, acc),
+  defp take_elixir(data, width, <<i::little-32, rest::binary>>, base),
+    do: take_runs(data, width, rest, i + base, 1, base, <<>>)
+
+  defp take_runs(data, width, <<j::little-32, rest::binary>>, first, n, base, acc)
+       when j + base == first + n,
+       do: take_runs(data, width, rest, first, n + 1, base, acc)
+
+  defp take_runs(data, width, <<j::little-32, rest::binary>>, first, n, base, acc),
     do:
       take_runs(
+        data,
+        width,
+        rest,
+        j + base,
+        1,
+        base,
+        <<acc::binary, binary_part(data, first * width, n * width)::binary>>
+      )
+
+  defp take_runs(data, width, <<>>, first, n, _base, acc),
+    do: <<acc::binary, binary_part(data, first * width, n * width)::binary>>
+
+  defp take_list_runs(data, width, [j | rest], first, n, acc) when j == first + n,
+    do: take_list_runs(data, width, rest, first, n + 1, acc)
+
+  defp take_list_runs(data, width, [j | rest], first, n, acc),
+    do:
+      take_list_runs(
         data,
         width,
         rest,
@@ -1277,19 +1344,11 @@ defmodule Macaw.Data.Table.Column do
         <<acc::binary, binary_part(data, first * width, n * width)::binary>>
       )
 
-  defp take_runs(data, width, [], first, n, acc),
+  defp take_list_runs(data, width, [], first, n, acc),
     do: <<acc::binary, binary_part(data, first * width, n * width)::binary>>
 
-  defp take_precision(p, _indexes) when is_integer(p), do: p
-  defp take_precision(precisions, indexes), do: take(precisions, 1, indexes)
-
-  # Indexes as runs of consecutive ones, `{first, count}`, in their order.
-  defp runs([]), do: []
-  defp runs([i | rest]), do: runs(rest, i, 1, [])
-
-  defp runs([j | rest], first, n, acc) when j == first + n, do: runs(rest, first, n + 1, acc)
-  defp runs([j | rest], first, n, acc), do: runs(rest, j, 1, [{first, n} | acc])
-  defp runs([], first, n, acc), do: Enum.reverse([{first, n} | acc])
+  defp take_precision(p, _indexes, _base) when is_integer(p), do: p
+  defp take_precision(precisions, indexes, base), do: take(precisions, 1, indexes, base)
 
   defp slice_booleans(nil, _first, _n), do: nil
 

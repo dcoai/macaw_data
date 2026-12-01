@@ -10,6 +10,8 @@ defmodule Macaw.Data.Table.Bitmap do
 
   import Bitwise
 
+  alias Macaw.Data.Table.Indexes
+
   @doc false
   # A bitmap of `values`, a bit set where `bit?` holds: eight values a byte, the last
   # byte's padding 0.
@@ -153,29 +155,40 @@ defmodule Macaw.Data.Table.Bitmap do
   end
 
   @doc false
-  # The bits at `indexes` (any order, repeats allowed) of a bitmap of `n` bits, as a
-  # bitmap of their own. One with every bit set gives one with every bit set, read from
-  # nothing.
-  @spec take(binary(), [non_neg_integer()], non_neg_integer() | nil) :: binary()
-  def take(bitmap, indexes, n) when is_integer(n) do
-    if all?(bitmap, n), do: ones(length(indexes)), else: take(bitmap, indexes, nil)
+  # The bits at `indexes` (any order, repeats allowed), each with `base` added, of a bitmap
+  # of `n` bits, as a bitmap of their own. One with every bit set gives one with every bit
+  # set, read from nothing. The indexes are packed or a list (`Macaw.Data.Table.Indexes`),
+  # read as they are (macaw_data#484).
+  @spec take(binary(), Indexes.t(), non_neg_integer() | nil, non_neg_integer()) :: binary()
+  def take(bitmap, indexes, n, base \\ 0)
+
+  def take(bitmap, indexes, n, base) when is_integer(n) do
+    if all?(bitmap, n),
+      do: ones(Indexes.count(indexes)),
+      else: take(bitmap, indexes, nil, base)
   end
 
   # By the native kernel where the kernels are loaded (spec/04 §4.1.1), the same bits.
-  def take(bitmap, [_ | _] = indexes, nil) do
+  def take(bitmap, indexes, nil, base) when indexes != <<>> and indexes != [] do
     if Macaw.Data.Native.active?() do
-      native = Macaw.Data.Native.scheduler(length(indexes))
+      native = Macaw.Data.Native.scheduler(Indexes.count(indexes))
 
-      case Macaw.Data.Native.kernel(:take_bits, [bitmap, indexes], native) do
-        :fallback -> pack(for(i <- indexes, do: at(bitmap, i)))
+      case Macaw.Data.Native.kernel(:take_bits, [bitmap, indexes, base], native) do
+        :fallback -> take_elixir(bitmap, indexes, base)
         bits -> bits
       end
     else
-      pack(for(i <- indexes, do: at(bitmap, i)))
+      take_elixir(bitmap, indexes, base)
     end
   end
 
-  def take(bitmap, indexes, nil), do: pack(for(i <- indexes, do: at(bitmap, i)))
+  def take(_bitmap, _indexes, nil, _base), do: <<>>
+
+  defp take_elixir(bitmap, indexes, 0) when is_list(indexes),
+    do: pack(for(i <- indexes, do: at(bitmap, i)))
+
+  defp take_elixir(bitmap, indexes, base),
+    do: pack(for(<<i::little-32 <- indexes>>, do: at(bitmap, i + base)))
 
   @doc false
   # Bitmaps of `n` bits each, `[{bitmap, n}]`, as one bitmap of their bits in order, its

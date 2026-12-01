@@ -28,7 +28,7 @@ defmodule Macaw.Data.Native do
   @elixir {__MODULE__, :elixir}
   @normal {__MODULE__, :normal_schedulers}
   # The interface version the kernels answer (`abi/0`), so a stale library is not used.
-  @abi 8
+  @abi 9
   # The CRC-32 of the kernels' sources in name order, as their `digest/0` computes it when
   # they compile (kernels.zig, or the crate's build.rs): the start refuses a library built
   # from other sources, which `abi` alone, bumped by hand, never sees (macaw_data#300). A file

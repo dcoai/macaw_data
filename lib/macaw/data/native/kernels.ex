@@ -28,8 +28,8 @@ defmodule Macaw.Data.Native.Kernels.Build do
     {:lttb_finish, :lttb_finish_dirty, 2},
     {:group_sum, :group_sum_dirty, 10},
     {:filter_mask, :filter_mask_dirty, 11},
-    {:take, :take_dirty, 3},
-    {:take_bits, :take_bits_dirty, 2},
+    {:take, :take_dirty, 4},
+    {:take_bits, :take_bits_dirty, 3},
     {:extremes, :extremes_dirty, 5}
   ]
 
@@ -229,16 +229,16 @@ case {Build.backend(), Build.decision()} do
         do: :erlang.nif_error(:not_loaded)
 
       @doc false
-      def take(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+      def take(_data, _width, _indexes, _base), do: :erlang.nif_error(:not_loaded)
 
       @doc false
-      def take_dirty(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+      def take_dirty(_data, _width, _indexes, _base), do: :erlang.nif_error(:not_loaded)
 
       @doc false
-      def take_bits(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+      def take_bits(_bitmap, _indexes, _base), do: :erlang.nif_error(:not_loaded)
 
       @doc false
-      def take_bits_dirty(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+      def take_bits_dirty(_bitmap, _indexes, _base), do: :erlang.nif_error(:not_loaded)
 
       # A kernel that panics (probes.rs), for the test that a panic is never silent: Rustler
       # raises it in the caller as `:nif_panicked`.
@@ -286,16 +286,18 @@ case {Build.backend(), Build.decision()} do
           do: :erlang.nif_error(:not_loaded)
 
         @doc false
-        def take_probe(_fail_at, _data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+        def take_probe(_fail_at, _data, _width, _indexes, _base),
+          do: :erlang.nif_error(:not_loaded)
 
         @doc false
-        def take_timed(_data, _width, _indexes), do: :erlang.nif_error(:not_loaded)
+        def take_timed(_data, _width, _indexes, _base), do: :erlang.nif_error(:not_loaded)
 
         @doc false
-        def take_bits_probe(_fail_at, _bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+        def take_bits_probe(_fail_at, _bitmap, _indexes, _base),
+          do: :erlang.nif_error(:not_loaded)
 
         @doc false
-        def take_bits_timed(_bitmap, _indexes), do: :erlang.nif_error(:not_loaded)
+        def take_bits_timed(_bitmap, _indexes, _base), do: :erlang.nif_error(:not_loaded)
       end
     end
 
@@ -351,16 +353,16 @@ case {Build.backend(), Build.decision()} do
         do: :erlang.nif_error(:not_built)
 
       @doc false
-      def take(_data, _width, _indexes), do: :erlang.nif_error(:not_built)
+      def take(_data, _width, _indexes, _base), do: :erlang.nif_error(:not_built)
 
       @doc false
-      def take_dirty(_data, _width, _indexes), do: :erlang.nif_error(:not_built)
+      def take_dirty(_data, _width, _indexes, _base), do: :erlang.nif_error(:not_built)
 
       @doc false
-      def take_bits(_bitmap, _indexes), do: :erlang.nif_error(:not_built)
+      def take_bits(_bitmap, _indexes, _base), do: :erlang.nif_error(:not_built)
 
       @doc false
-      def take_bits_dirty(_bitmap, _indexes), do: :erlang.nif_error(:not_built)
+      def take_bits_dirty(_bitmap, _indexes, _base), do: :erlang.nif_error(:not_built)
 
       @doc false
       def extremes(_form, _data, _validity, _first, _count), do: :erlang.nif_error(:not_built)

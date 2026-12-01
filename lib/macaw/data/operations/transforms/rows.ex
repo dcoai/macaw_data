@@ -16,7 +16,7 @@ defmodule Macaw.Data.Operations.Transforms.Filter do
   alias Macaw.Data.{Native, Operations, Table}
   alias Macaw.Data.Operations.{Option, Step, Transforms}
   alias Macaw.Data.Source.Order
-  alias Macaw.Data.Table.{Bitmap, Chunk, Column}
+  alias Macaw.Data.Table.{Bitmap, Chunk, Column, Indexes}
 
   @tests [:eq, :ne, :lt, :lte, :gt, :gte, :present, :absent]
   @orderings [:lt, :lte, :gt, :gte]
@@ -196,34 +196,42 @@ defmodule Macaw.Data.Operations.Transforms.Filter do
             Chunk.storage(chunk, name, first, count),
             count,
             test,
-            against(node, bound)
+            against(node, bound),
+            :packed
           )
 
     kept =
       case packed do
         {:ok, kept} -> kept
-        _general -> view |> Transforms.view_values(name) |> kept(tester(node, bound), 0, [])
+        _general -> view |> Transforms.view_values(name) |> kept(tester(node, bound), 0, <<>>)
       end
 
     selected(kept, count)
   end
 
-  # The rows whose readings pass, ascending: one pass, no index list built beside them.
+  # The rows whose readings pass, ascending and packed (`Indexes`): one pass, no index list
+  # built beside them.
   defp kept([reading | readings], passes?, i, acc) do
-    acc = if passes?.(reading), do: [i | acc], else: acc
+    acc = if passes?.(reading), do: <<acc::binary, i::little-32>>, else: acc
     kept(readings, passes?, i + 1, acc)
   end
 
-  defp kept([], _passes?, _i, acc), do: :lists.reverse(acc)
+  defp kept([], _passes?, _i, acc), do: acc
 
-  # The rows kept as a selection: every row, none, one run of them, cut without copying,
-  # or the rows gathered.
-  defp selected([], _count), do: :none
-  defp selected(kept, count) when length(kept) == count, do: :all
+  # The rows kept, packed, as a selection: every row, none, one run of them, cut without
+  # copying, or the rows gathered as the kernel answers them (macaw_data#484).
+  defp selected(<<>>, _count), do: :none
 
-  defp selected([a | _] = kept, _count) do
-    n = length(kept)
-    if List.last(kept) == a + n - 1, do: {:run, a, n}, else: {:rows, kept}
+  defp selected(kept, count) do
+    n = Indexes.count(kept)
+    <<a::little-32, _::binary>> = kept
+    <<last::little-32>> = binary_part(kept, byte_size(kept) - 4, 4)
+
+    cond do
+      n == count -> :all
+      last == a + n - 1 -> {:run, a, n}
+      true -> {:rows, kept}
+    end
   end
 
   # A reading's test, built once a chunk. A time's `eq` compares the reading's instant

@@ -168,7 +168,7 @@ pub fn filter_mask<'a>(
             kept.push(i)?;
         }
     }
-    Ok(selection(env, kept.as_slice(), count))
+    selection(env, kept.as_slice(), count)
 }
 
 fn array4(b: &[u8]) -> [u8; 4] {
@@ -177,85 +177,135 @@ fn array4(b: &[u8]) -> [u8; 4] {
     word
 }
 
-/// The rows kept as `Filter`'s `selected/2` answers them, built from the end.
-fn selection<'a>(env: Env<'a>, kept: &[u32], count: usize) -> Term<'a> {
+/// The rows kept as `Filter`'s `selected/2` answers them: `{:rows, indexes}` packed, the
+/// little-endian u32 indexes the gathers read in place (`Indexes`, macaw_data#484), one
+/// fresh binary, no term built an index.
+fn selection<'a>(env: Env<'a>, kept: &[u32], count: usize) -> Result<Term<'a>, Fault> {
     let (Some(&lo), Some(&hi)) = (kept.first(), kept.last()) else {
-        return none().encode(env);
+        return Ok(none().encode(env));
     };
     if kept.len() == count {
-        return all().encode(env);
+        return Ok(all().encode(env));
     }
     if (hi - lo) as usize == kept.len() - 1 {
-        return (run(), lo, kept.len() as u64).encode(env);
+        return Ok((run(), lo, kept.len() as u64).encode(env));
     }
-    let list = kept
-        .iter()
-        .rev()
-        .fold(Term::list_new_empty(env), |list, &i| list.list_prepend(i));
-    (rows(), list).encode(env)
+    let size = kept.len().checked_mul(4).ok_or(Fault::OutOfMemory)?;
+    let packed = fresh(env, size, |out| {
+        for (slot, i) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
+            *slot = i.to_le_bytes();
+        }
+    })?;
+    Ok((rows(), packed).encode(env))
 }
 
-// -- the gather (`Column.gather/2`) ----------------------------------------------------------
+// -- the gather (`Column.gather/3`) ----------------------------------------------------------
 
-/// The indexes of a list, each checked against `limit` slots; an improper list is not one.
-fn indexes_of(list: Term, limit: usize, out: &mut Grow<u32>) -> Result<(), Fault> {
-    let mut cell = list;
+/// A gather's indexes (`Indexes`, macaw_data#484): packed, little-endian u32 read in place,
+/// each with `base` added, so no term is read an index; or a list, as a step computed in
+/// Elixir holds them, collected once (its cells are the caller's either way).
+enum At<'b, 'c> {
+    Packed(&'b [[u8; 4]], usize),
+    Listed(Grow<'c, u32>),
+}
+
+impl At<'_, '_> {
+    fn len(&self) -> usize {
+        match self {
+            At::Packed(words, _) => words.len(),
+            At::Listed(list) => list.len(),
+        }
+    }
+
+    fn get(&self, j: usize) -> usize {
+        match self {
+            At::Packed(words, base) => u32::from_le_bytes(words[j]) as usize + base,
+            At::Listed(list) => list.as_slice()[j] as usize,
+        }
+    }
+}
+
+/// The indexes of a gather, each checked against `limit` slots: a packed binary, its
+/// length a whole number of indexes; else a list, proper.
+fn indexes_of<'b, 'c>(
+    indexes: Term<'b>,
+    base: usize,
+    limit: usize,
+    allocs: &'c Allocs,
+) -> Result<At<'b, 'c>, Fault> {
+    if let Ok(packed) = bytes(indexes) {
+        let (words, rest) = packed.as_chunks::<4>();
+        if !rest.is_empty() {
+            return Err(Fault::ShortBuffer);
+        }
+        for word in words {
+            let at = (u32::from_le_bytes(*word) as usize)
+                .checked_add(base)
+                .ok_or(Fault::ShortBuffer)?;
+            if at >= limit {
+                return Err(Fault::ShortBuffer);
+            }
+        }
+        return Ok(At::Packed(words, base));
+    }
+    let mut out: Grow<u32> = Grow::new(256, allocs)?;
+    let mut cell = indexes;
     while let Ok((head, tail)) = cell.list_get_cell() {
         cell = tail;
         let i: u32 = head.decode().map_err(|_| Fault::ShortBuffer)?;
-        if i as usize >= limit {
+        let at = (i as usize).checked_add(base).ok_or(Fault::ShortBuffer)?;
+        if at >= limit {
             return Err(Fault::ShortBuffer);
         }
-        out.push(i)?;
+        out.push(u32::try_from(at).map_err(|_| Fault::ShortBuffer)?)?;
     }
     if cell.is_empty_list() {
-        Ok(())
+        Ok(At::Listed(out))
     } else {
         Err(Fault::NotAPiece)
     }
 }
 
-/// The `width`-byte slots of `data` at `indexes`, in order, as `Column`'s `take/3`: one
-/// fresh binary.
+/// The `width`-byte slots of `data` at `indexes`, each with `base` added, in order, as
+/// `Column`'s `take/4`: one fresh binary.
 pub fn take<'a>(
     env: Env<'a>,
     data: Term<'a>,
     width: usize,
     indexes: Term<'a>,
+    base: usize,
     allocs: &Allocs,
 ) -> Result<Term<'a>, Fault> {
     let d = bytes(data)?;
     if width == 0 {
         return Err(Fault::UnknownForm);
     }
-    let mut at: Grow<u32> = Grow::new(256, allocs)?;
-    indexes_of(indexes, d.len() / width, &mut at)?;
-    let at = at.as_slice();
+    let at = indexes_of(indexes, base, d.len() / width, allocs)?;
     let size = at.len().checked_mul(width).ok_or(Fault::OutOfMemory)?;
     fresh(env, size, |out| {
-        for (slot, &i) in out.chunks_exact_mut(width).zip(at) {
-            let i = i as usize;
+        for (j, slot) in out.chunks_exact_mut(width).enumerate() {
+            let i = at.get(j);
             slot.copy_from_slice(&d[i * width..(i + 1) * width]);
         }
     })
 }
 
-/// The bits of an LSB-first bitmap at `indexes`, in order, packed LSB-first with zero
-/// padding, as `Bitmap.take/3`: one fresh binary.
+/// The bits of an LSB-first bitmap at `indexes`, each with `base` added, in order, packed
+/// LSB-first with zero padding, as `Bitmap.take/4`: one fresh binary.
 pub fn take_bits<'a>(
     env: Env<'a>,
     bitmap: Term<'a>,
     indexes: Term<'a>,
+    base: usize,
     allocs: &Allocs,
 ) -> Result<Term<'a>, Fault> {
     let b = bytes(bitmap)?;
-    let mut at: Grow<u32> = Grow::new(256, allocs)?;
-    indexes_of(indexes, b.len().saturating_mul(8), &mut at)?;
-    let at = at.as_slice();
-    fresh(env, at.len().div_ceil(8), |out| {
+    let at = indexes_of(indexes, base, b.len().saturating_mul(8), allocs)?;
+    let n = at.len();
+    fresh(env, n.div_ceil(8), |out| {
         out.fill(0);
-        for (j, &i) in at.iter().enumerate() {
-            if bit(b, i as usize) {
+        for j in 0..n {
+            if bit(b, at.get(j)) {
                 out[j >> 3] |= 1 << (j & 7);
             }
         }

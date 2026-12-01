@@ -51,11 +51,11 @@ defmodule Macaw.Data.Table.Column.Point do
        Bitmap.slice(validity, first, n)}
 
   @doc false
-  @spec gather(Column.t(), [non_neg_integer()]) :: Column.t()
-  def gather({:point, xs, ys, validity}, indexes),
+  @spec gather(Column.t(), binary(), non_neg_integer()) :: Column.t()
+  def gather({:point, xs, ys, validity}, indexes, base),
     do:
-      {:point, Column.gather(xs, indexes), Column.gather(ys, indexes),
-       Bitmap.take(validity, indexes, nil)}
+      {:point, Column.gather(xs, indexes, base), Column.gather(ys, indexes, base),
+       Bitmap.take(validity, indexes, nil, base)}
 
   @doc false
   # Point columns of `n` points each joined end to end by `join`, applied to each

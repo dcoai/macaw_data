@@ -45,8 +45,9 @@ defmodule Macaw.Data.NativeAllocationsTest do
       {:lttb_finish, [pieces, 50]},
       {:group_sum, [1, values, ones, true, codes, ones, groups, 0, @n, 0]},
       {:filter_mask, [2, ys, ones, 0, @n, 4, 0.0, false, false, <<>>, 0]},
-      {:take, [ys, 8, every_other]},
-      {:take_bits, [ones, every_other]}
+      # A gather allocates only for a list of indexes, which it collects (macaw_data#484).
+      {:take, [ys, 8, every_other, 0]},
+      {:take_bits, [ones, every_other, 0]}
     ]
   end
 

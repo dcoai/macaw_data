@@ -43,7 +43,7 @@ mod sources {
 /// the Zig kernels', whose interface each ported kernel keeps.
 #[rustler::nif]
 fn abi() -> u32 {
-    8
+    9
 }
 
 /// The CRC-32 of the kernels' own Rust sources (macaw_data#300): `Macaw.Data.Native`
@@ -343,39 +343,56 @@ fn filter_mask_dirty<'a>(
     answer(env, filter::filter_mask(env, &args, &Allocs::new(0)))
 }
 
-/// The `width`-byte slots of a buffer at a list of indexes (`filter.rs`).
+/// The `width`-byte slots of a buffer at packed indexes plus `base` (`filter.rs`).
 #[rustler::nif(name = "take")]
-fn take_normal<'a>(env: Env<'a>, data: Term<'a>, width: usize, indexes: Term<'a>) -> Term<'a> {
+fn take_normal<'a>(
+    env: Env<'a>,
+    data: Term<'a>,
+    width: usize,
+    indexes: Term<'a>,
+    base: usize,
+) -> Term<'a> {
     answer(
         env,
-        filter::take(env, data, width, indexes, &Allocs::new(0)),
+        filter::take(env, data, width, indexes, base, &Allocs::new(0)),
     )
 }
 
 /// `take` on a dirty CPU scheduler.
 #[rustler::nif(name = "take_dirty", schedule = "DirtyCpu")]
-fn take_dirty<'a>(env: Env<'a>, data: Term<'a>, width: usize, indexes: Term<'a>) -> Term<'a> {
+fn take_dirty<'a>(
+    env: Env<'a>,
+    data: Term<'a>,
+    width: usize,
+    indexes: Term<'a>,
+    base: usize,
+) -> Term<'a> {
     answer(
         env,
-        filter::take(env, data, width, indexes, &Allocs::new(0)),
+        filter::take(env, data, width, indexes, base, &Allocs::new(0)),
     )
 }
 
-/// The bits of a bitmap at a list of indexes, packed (`filter.rs`).
+/// The bits of a bitmap at packed indexes plus `base`, packed (`filter.rs`).
 #[rustler::nif(name = "take_bits")]
-fn take_bits_normal<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>) -> Term<'a> {
+fn take_bits_normal<'a>(
+    env: Env<'a>,
+    bitmap: Term<'a>,
+    indexes: Term<'a>,
+    base: usize,
+) -> Term<'a> {
     answer(
         env,
-        filter::take_bits(env, bitmap, indexes, &Allocs::new(0)),
+        filter::take_bits(env, bitmap, indexes, base, &Allocs::new(0)),
     )
 }
 
 /// `take_bits` on a dirty CPU scheduler.
 #[rustler::nif(name = "take_bits_dirty", schedule = "DirtyCpu")]
-fn take_bits_dirty<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>) -> Term<'a> {
+fn take_bits_dirty<'a>(env: Env<'a>, bitmap: Term<'a>, indexes: Term<'a>, base: usize) -> Term<'a> {
     answer(
         env,
-        filter::take_bits(env, bitmap, indexes, &Allocs::new(0)),
+        filter::take_bits(env, bitmap, indexes, base, &Allocs::new(0)),
     )
 }
 

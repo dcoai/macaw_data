@@ -24,6 +24,7 @@ defmodule Macaw.Data.Table.Chunk do
   alias Macaw.Data.Table.Column.Splice
   alias Macaw.Data.Table.Delta
   alias Macaw.Data.Table.Digest
+  alias Macaw.Data.Table.Indexes
   alias Macaw.Data.Source.Order
   alias Macaw.Data.Schema
   alias Macaw.Data.Table
@@ -1236,12 +1237,22 @@ defmodule Macaw.Data.Table.Chunk do
   run from slot 0, else `{step_key, {:from, first}}`. So `indexes`, counted from the run's
   first row, name the input's slots they read, and two gathers share an id and a version
   only where they read the same slots under one step key (macaw_data#132, #145).
+  `indexes` are packed (one binary of little-endian u32, as the filter answers them), read in
+  place by every column with `first` added to each, so no pass rebases them and no list
+  is built (macaw_data#484); or a list, as a step computed in Elixir holds them, counted
+  from the run's first row like any.
   """
-  @spec gather(t(), non_neg_integer(), non_neg_integer(), [non_neg_integer()], term()) :: t()
-  def gather(%__MODULE__{} = input, first, _count, indexes, step_key) when is_list(indexes) do
-    at = read_at(first, indexes)
-    columns = Map.new(as_read(input), fn {name, col} -> {name, Column.gather(col, at)} end)
-    size = length(indexes)
+  @spec gather(
+          t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          binary() | [non_neg_integer()],
+          term()
+        ) :: t()
+  def gather(%__MODULE__{} = input, first, _count, indexes, step_key) do
+    {at, base} = located(indexes, first)
+    columns = Map.new(as_read(input), fn {name, col} -> {name, Column.gather(col, at, base)} end)
+    size = Indexes.count(at)
     key = at_slot(step_key, first)
 
     %__MODULE__{
@@ -1300,8 +1311,8 @@ defmodule Macaw.Data.Table.Chunk do
           t()
   def reshape(%__MODULE__{} = input, first, _count, indexes, step_key, header, added) do
     view = as_read(input)
-    at = read_at(first, indexes)
-    size = length(indexes)
+    {at, base} = located(indexes, first)
+    size = Indexes.count(at)
 
     columns =
       Map.new(header, fn {name, type} ->
@@ -1311,7 +1322,7 @@ defmodule Macaw.Data.Table.Chunk do
             {name, col}
 
           _ ->
-            {name, Column.gather(Map.fetch!(view, name), at)}
+            {name, Column.gather(Map.fetch!(view, name), at, base)}
         end
       end)
 
@@ -1339,6 +1350,11 @@ defmodule Macaw.Data.Table.Chunk do
   # the same read either way.
   defp read_at(0, indexes), do: indexes
   defp read_at(first, indexes), do: Enum.map(indexes, &(&1 + first))
+
+  # A run's indexes as the columns read them: packed ones with the run's first row as their
+  # base, added as each is read; a list as rows of the chunk as read (`read_at/2`).
+  defp located(indexes, first) when is_binary(indexes), do: {indexes, first}
+  defp located(indexes, first), do: {read_at(first, indexes), 0}
 
   # The chunk's columns as read: its base's with no delta; with one, its state's read
   # view, built once when the state was made (spec/01 §1.1.4), so no read rebuilds it. A

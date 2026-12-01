@@ -44,7 +44,7 @@ defmodule Macaw.Data.NativeTest do
       if Native.loaded?(), do: assert(Native.Kernels.digest() == digest)
 
       # The verdict: this build's version and digest, a stale library, an older interface.
-      {abi, other} = {8, Bitwise.bxor(digest, 1)}
+      {abi, other} = {9, Bitwise.bxor(digest, 1)}
       assert Native.verdict(abi, digest) == :ok
       assert Native.verdict(abi, other) == {:error, {:stale, digest, other}}
       assert Native.verdict(abi - 1, digest) == {:error, {:abi, abi - 1, abi}}

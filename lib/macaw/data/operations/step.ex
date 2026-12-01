@@ -18,7 +18,10 @@ defmodule Macaw.Data.Operations.Step do
   - **its part** (`chunk/3`), from the view and the context resolved for it. A per-row
     step's part is a selection of the view's rows: `:all`, the view unchanged; `:none`;
     `{:run, first, count}`, a run of it, cut without copying; or `{:rows, indexes}`, the
-    rows at those indexes, every column gathered (`Macaw.Data.Table.Chunk.gather/5`).
+    rows at those indexes, every column gathered (`Macaw.Data.Table.Chunk.gather/5`). The
+    indexes are a list, or one binary of little-endian u32 indexes, 4 bytes each, as the
+    `filter` step answers them, so no list is built between its mask and the gather
+    (macaw_data#484).
 
   **The step key** of a chunk is the step's identity (the kernel's digest of its module
   and checked node, as `Macaw.Data.Operations.step_digest/2`, or of the options its parts
@@ -47,7 +50,7 @@ defmodule Macaw.Data.Operations.Step do
           :all
           | :none
           | {:run, non_neg_integer(), non_neg_integer()}
-          | {:rows, [non_neg_integer()]}
+          | {:rows, [non_neg_integer()] | binary()}
 
   @typedoc """
   One chunk's work: the view the input reads, the context as it resolved for it, and the
@@ -341,9 +344,12 @@ defmodule Macaw.Data.Operations.Step do
     do: [{chunk, first + a, n}]
 
   defp row_part({:rows, []}, _view, _key), do: []
+  defp row_part({:rows, <<>>}, _view, _key), do: []
 
   defp row_part({:rows, indexes}, {chunk, first, count}, key),
-    do: [{Chunk.gather(chunk, first, count, indexes, key), 0, length(indexes)}]
+    do: [gathered(Chunk.gather(chunk, first, count, indexes, key))]
+
+  defp gathered(chunk), do: {chunk, 0, Chunk.size(chunk)}
 
   @doc """
   The parts merged into the step's table, as its class says, given in the input's chunk

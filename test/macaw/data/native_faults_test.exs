@@ -14,10 +14,16 @@ defmodule Macaw.Data.NativeFaultsTest do
     {:group_sum, [0, <<>>, <<>>, false, <<>>, <<>>, 0, 0, 10, 0], :short_buffer},
     {:group_sum, [9, <<>>, <<>>, false, <<>>, <<>>, 0, 0, 0, 0], :unknown_form},
     {:filter_mask, [0, <<>>, <<>>, 0, 10, 0, 0, true, false, <<>>, 0], :short_buffer},
-    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, [5]], :short_buffer},
-    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 0, [0]], :unknown_form},
-    {:take, [:no_binary, 8, [0]], :not_a_binary},
-    {:take_bits, [<<0>>, [100]], :short_buffer},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, <<5::little-32>>, 0], :short_buffer},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, <<0::little-32>>, 1], :short_buffer},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, <<0, 0, 0>>, 0], :short_buffer},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 0, <<0::little-32>>, 0], :unknown_form},
+    {:take, [:no_binary, 8, <<0::little-32>>, 0], :not_a_binary},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, [5], 0], :short_buffer},
+    {:take, [<<1, 2, 3, 4, 5, 6, 7, 8>>, 8, :no_indexes, 0], :not_a_piece},
+    {:take_bits, [<<0>>, <<100::little-32>>, 0], :short_buffer},
+    {:take_bits, [<<0>>, <<7::little-32>>, 1], :short_buffer},
+    {:take_bits, [<<0>>, [100], 0], :short_buffer},
     {:extremes, [9, <<>>, <<>>, 0, 0], :unknown_form},
     {:extremes, [0, <<>>, <<>>, 0, 10], :short_buffer}
   ]
@@ -52,7 +58,7 @@ defmodule Macaw.Data.NativeFaultsTest do
       assert_raise RuntimeError,
                    ~r/native kernel take_bits answered the fault :short_buffer/,
                    fn ->
-                     Native.kernel(:take_bits, [<<0>>, [100]], :normal)
+                     Native.kernel(:take_bits, [<<0>>, <<100::little-32>>, 0], :normal)
                    end
     end
   end

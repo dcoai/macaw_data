@@ -46,7 +46,7 @@ defmodule Macaw.Data.Operations.HotPathsTest do
         kept == [] -> :none
         n == length(readings) -> :all
         List.last(kept) == hd(kept) + n - 1 -> {:run, hd(kept), n}
-        true -> {:rows, kept}
+        true -> {:rows, Macaw.Data.Table.Indexes.pack(kept)}
       end
     end
 
@@ -95,7 +95,9 @@ defmodule Macaw.Data.Operations.HotPathsTest do
       {reductions, {:rows, kept}} =
         Work.reductions(fn -> Filter.chunk(node, view, bound) end, native: :elixir)
 
-      assert length(kept) == Enum.count(Table.column(table, "v"), &(&1 > 0.0))
+      assert Macaw.Data.Table.Indexes.count(kept) ==
+               Enum.count(Table.column(table, "v"), &(&1 > 0.0))
+
       assert reductions <= 3 * n, "#{reductions} reductions for #{n} rows"
     end
 
@@ -129,7 +131,7 @@ defmodule Macaw.Data.Operations.HotPathsTest do
               t != nil and DateTime.compare(Macaw.Data.Table.at_edge(:time, t), june) != :lt,
               do: i
 
-        assert kept == expected
+        assert Macaw.Data.Table.Indexes.to_list(kept, 0) == expected
         assert reductions <= 4 * n, "#{reductions} reductions for #{n} rows"
       end
     end

@@ -27,7 +27,7 @@ const e = @import("erl_nif");
 /// answers only when it is the version the Elixir side was compiled against.
 pub fn abi() u32 {
     comptime noErrorUnions();
-    return 8;
+    return 9;
 }
 
 /// The CRC-32 of the kernels' own Zig sources, computed when they compile (macaw_data#300):
@@ -107,14 +107,14 @@ pub fn filter_mask(mode: u8, data: beam.term, validity: beam.term, first: usize,
     return answer(filtering.filter_mask(mode, data, validity, first, count, cmp, value, present, missing, pass, ncodes));
 }
 
-/// The `width`-byte slots of a buffer at a list of indexes (`filter.zig`).
-pub fn take(data: beam.term, width: usize, indexes: beam.term) beam.term {
-    return answer(filtering.take(data, width, indexes));
+/// The `width`-byte slots of a buffer at packed indexes plus `base` (`filter.zig`).
+pub fn take(data: beam.term, width: usize, indexes: beam.term, base: usize) beam.term {
+    return answer(filtering.take(data, width, indexes, base));
 }
 
-/// The bits of a bitmap at a list of indexes, packed (`filter.zig`).
-pub fn take_bits(bitmap: beam.term, indexes: beam.term) beam.term {
-    return answer(filtering.take_bits(bitmap, indexes));
+/// The bits of a bitmap at packed indexes plus `base`, packed (`filter.zig`).
+pub fn take_bits(bitmap: beam.term, indexes: beam.term, base: usize) beam.term {
+    return answer(filtering.take_bits(bitmap, indexes, base));
 }
 
 /// The first least and greatest present slot of a view (`extremes.zig`).
@@ -159,12 +159,12 @@ pub fn filter_mask_probe(fail_at: usize, mode: u8, data: beam.term, validity: be
     return probed(fail_at, filter_mask, .{ mode, data, validity, first, count, cmp, value, present, missing, pass, ncodes });
 }
 
-pub fn take_probe(fail_at: usize, data: beam.term, width: usize, indexes: beam.term) beam.term {
-    return probed(fail_at, take, .{ data, width, indexes });
+pub fn take_probe(fail_at: usize, data: beam.term, width: usize, indexes: beam.term, base: usize) beam.term {
+    return probed(fail_at, take, .{ data, width, indexes, base });
 }
 
-pub fn take_bits_probe(fail_at: usize, bitmap: beam.term, indexes: beam.term) beam.term {
-    return probed(fail_at, take_bits, .{ bitmap, indexes });
+pub fn take_bits_probe(fail_at: usize, bitmap: beam.term, indexes: beam.term, base: usize) beam.term {
+    return probed(fail_at, take_bits, .{ bitmap, indexes, base });
 }
 
 // -- the timing probes (macaw_data#297) ---------------------------------------------------
@@ -211,10 +211,10 @@ pub fn filter_mask_timed(mode: u8, data: beam.term, validity: beam.term, first: 
     return timed(filter_mask, .{ mode, data, validity, first, count, cmp, value, present, missing, pass, ncodes });
 }
 
-pub fn take_timed(data: beam.term, width: usize, indexes: beam.term) beam.term {
-    return timed(take, .{ data, width, indexes });
+pub fn take_timed(data: beam.term, width: usize, indexes: beam.term, base: usize) beam.term {
+    return timed(take, .{ data, width, indexes, base });
 }
 
-pub fn take_bits_timed(bitmap: beam.term, indexes: beam.term) beam.term {
-    return timed(take_bits, .{ bitmap, indexes });
+pub fn take_bits_timed(bitmap: beam.term, indexes: beam.term, base: usize) beam.term {
+    return timed(take_bits, .{ bitmap, indexes, base });
 }

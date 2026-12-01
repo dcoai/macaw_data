@@ -69,7 +69,7 @@ pub fn filter_mask(mode: u8, data: beam.term, validity: beam.term, first: usize,
         };
         if (passes) try kept.push(@intCast(i));
     }
-    return selection(kept.slice(), count);
+    return try selection(kept.slice(), count);
 }
 
 fn valueOf(term: beam.term) ?Value {
@@ -137,8 +137,10 @@ fn intFloat(i: i64, f: f64) Order {
     return if (f > fl) .lt else .eq;
 }
 
-/// The rows kept as `Filter`'s `selected/2` answers them, built from the end.
-fn selection(kept: []const u32, count: usize) beam.term {
+/// The rows kept as `Filter`'s `selected/2` answers them: `{:rows, indexes}` packed, the
+/// little-endian u32 indexes the gathers read in place (`Indexes`, macaw_data#484), one
+/// fresh binary, no term built an index.
+fn selection(kept: []const u32, count: usize) error{OutOfMemory}!beam.term {
     const env = beam.context.env;
     if (kept.len == 0) return .{ .v = e.enif_make_atom(env, "none") };
     if (kept.len == count) return .{ .v = e.enif_make_atom(env, "all") };
@@ -146,67 +148,105 @@ fn selection(kept: []const u32, count: usize) beam.term {
         var run = [3]e.ErlNifTerm{ e.enif_make_atom(env, "run"), e.enif_make_uint(env, kept[0]), e.enif_make_uint(env, @intCast(kept.len)) };
         return .{ .v = e.enif_make_tuple_from_array(env, &run, 3) };
     }
-    var list = e.enif_make_list(env, 0);
-    var i = kept.len;
-    while (i > 0) {
-        i -= 1;
-        list = e.enif_make_list_cell(env, e.enif_make_uint(env, kept[i]), list);
-    }
-    var rows = [2]e.ErlNifTerm{ e.enif_make_atom(env, "rows"), list };
+    var answer_bin: e.ErlNifTerm = undefined;
+    const size = kept.len * 4;
+    const raw = e.enif_make_new_binary(env, size, &answer_bin) orelse return error.OutOfMemory;
+    const out = raw[0..size];
+    for (kept, 0..) |i, j| bufs.put(u32, out, j * 4, i);
+    var rows = [2]e.ErlNifTerm{ e.enif_make_atom(env, "rows"), answer_bin };
     return .{ .v = e.enif_make_tuple_from_array(env, &rows, 2) };
 }
 
-// -- the gather (`Column.gather/2`) ----------------------------------------------------------
+// -- the gather (`Column.gather/3`) ----------------------------------------------------------
 
-/// The indexes of a list, each checked against `limit` slots.
-fn indexesOf(list: beam.term, limit: usize, out: *Grow(u32)) !void {
+/// A gather's indexes (`Indexes`, macaw_data#484): packed, little-endian u32 read in place,
+/// each with `base` added, so no term is read an index; or a list, as a step computed in
+/// Elixir holds them, collected once (its cells are the caller's either way).
+const At = struct {
+    words: []const u8 = &[_]u8{},
+    base: usize = 0,
+    listed: ?Grow(u32) = null,
+
+    fn len(self: *const At) usize {
+        return if (self.listed) |l| l.len else self.words.len / 4;
+    }
+
+    inline fn get(self: *const At, j: usize) usize {
+        if (self.listed) |l| return l.items[j];
+        return @as(usize, std.mem.readInt(u32, self.words[j * 4 ..][0..4], .little)) + self.base;
+    }
+
+    fn deinit(self: *At) void {
+        if (self.listed) |*l| l.deinit();
+    }
+};
+
+/// The indexes of a gather, each checked against `limit` slots: a packed binary, its length
+/// a whole number of indexes; else a list, proper.
+fn indexesOf(indexes: beam.term, base: usize, limit: usize) !At {
     const env = beam.context.env;
-    var cell = list.v;
+    var bin: e.ErlNifBinary = undefined;
+    if (e.enif_inspect_binary(env, indexes.v, &bin) != 0) {
+        const idx: []const u8 = if (bin.size == 0) &[_]u8{} else bin.data[0..bin.size];
+        if (idx.len % 4 != 0) return error.ShortBuffer;
+        var at: usize = 0;
+        while (at < idx.len) : (at += 4) {
+            const i = std.math.add(usize, std.mem.readInt(u32, idx[at..][0..4], .little), base) catch return error.ShortBuffer;
+            if (i >= limit) return error.ShortBuffer;
+        }
+        return .{ .words = idx, .base = base };
+    }
+    var out = try Grow(u32).init(256);
+    errdefer out.deinit();
+    var cell = indexes.v;
     var head: e.ErlNifTerm = undefined;
     var tail: e.ErlNifTerm = undefined;
     while (e.enif_get_list_cell(env, cell, &head, &tail) != 0) : (cell = tail) {
         var i: c_uint = 0;
-        if (e.enif_get_uint(env, head, &i) == 0 or i >= limit) return error.ShortBuffer;
-        try out.push(@intCast(i));
+        if (e.enif_get_uint(env, head, &i) == 0) return error.ShortBuffer;
+        const at = std.math.add(usize, i, base) catch return error.ShortBuffer;
+        if (at >= limit or at > std.math.maxInt(u32)) return error.ShortBuffer;
+        try out.push(@intCast(at));
     }
     if (e.enif_is_empty_list(env, cell) == 0) return error.NotAPiece;
+    return .{ .listed = out };
 }
 
-/// The `width`-byte slots of `data` at `indexes`, in order, as `Column`'s `take/3`.
-pub fn take(data: beam.term, width: usize, indexes: beam.term) !beam.term {
+/// The `width`-byte slots of `data` at `indexes`, each with `base` added, in order, as
+/// `Column`'s `take/4`.
+pub fn take(data: beam.term, width: usize, indexes: beam.term, base: usize) !beam.term {
     const d = try bytes(data);
     if (width == 0) return error.UnknownForm;
-    var at = try Grow(u32).init(256);
+    var at = try indexesOf(indexes, base, d.len / width);
     defer at.deinit();
-    try indexesOf(indexes, d.len / width, &at);
+    const n = at.len();
     const env = beam.context.env;
     var term: e.ErlNifTerm = undefined;
-    const size = at.len * width;
+    const size = n * width;
     const raw = e.enif_make_new_binary(env, size, &term) orelse return error.OutOfMemory;
     const out = raw[0..size];
-    var o: usize = 0;
-    for (at.slice()) |i| {
-        @memcpy(out[o .. o + width], d[i * width ..][0..width]);
-        o += width;
+    for (0..n) |j| {
+        const i = at.get(j);
+        @memcpy(out[j * width .. (j + 1) * width], d[i * width ..][0..width]);
     }
     return .{ .v = term };
 }
 
-/// The bits of an LSB-first bitmap at `indexes`, in order, packed LSB-first with zero
-/// padding, as `Bitmap.take/3`.
-pub fn take_bits(bitmap: beam.term, indexes: beam.term) !beam.term {
+/// The bits of an LSB-first bitmap at `indexes`, each with `base` added, in order, packed
+/// LSB-first with zero padding, as `Bitmap.take/4`.
+pub fn take_bits(bitmap: beam.term, indexes: beam.term, base: usize) !beam.term {
     const b = try bytes(bitmap);
-    var at = try Grow(u32).init(256);
+    var at = try indexesOf(indexes, base, b.len * 8);
     defer at.deinit();
-    try indexesOf(indexes, b.len * 8, &at);
+    const n = at.len();
     const env = beam.context.env;
     var term: e.ErlNifTerm = undefined;
-    const size = (at.len + 7) / 8;
+    const size = (n + 7) / 8;
     const raw = e.enif_make_new_binary(env, size, &term) orelse return error.OutOfMemory;
     const out = raw[0..size];
     @memset(out, 0);
-    for (at.slice(), 0..) |i, j| {
-        if (bit(b, i)) out[j >> 3] |= @as(u8, 1) << @as(u3, @intCast(j & 7));
+    for (0..n) |j| {
+        if (bit(b, at.get(j))) out[j >> 3] |= @as(u8, 1) << @as(u3, @intCast(j & 7));
     }
     return .{ .v = term };
 }

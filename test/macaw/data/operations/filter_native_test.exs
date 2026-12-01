@@ -264,6 +264,17 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
 
         assert Column.values(native, length(indexes)) ==
                  Enum.map(indexes, &Enum.at(Column.values(storage, n), &1))
+
+        # Packed, as a filter answers them, and counted from a view's first row: each index
+        # has `base` added as it is read, on either path (macaw_data#484).
+        base = rem(hd(picks ++ [0]), n)
+        relative = Enum.map(picks, &rem(&1, n - base))
+        packed = Macaw.Data.Table.Indexes.pack(relative)
+        absolute = Enum.map(relative, &(&1 + base))
+        assert Column.gather(storage, packed, base) == Column.gather(storage, absolute)
+
+        assert Native.elixir(fn -> Column.gather(storage, packed, base) end) ==
+                 Column.gather(storage, absolute)
       end
     end
   end
@@ -290,15 +301,15 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
 
       if Native.loaded?() do
         {:float64, data, validity} = Chunk.packed(chunk, "v")
-        every_other = Enum.to_list(0..(2 * n - 1)//2)
+        every_other = Macaw.Data.Table.Indexes.pack(Enum.to_list(0..(2 * n - 1)//2))
 
         mask = [2, data, validity, 0, n, 4, 0.0, false, false, <<>>, 0]
 
         # Each call's own time, the CPU time of its scheduler thread (macaw_data#297).
         for {kernel, args} <- [
               {:filter_mask, mask},
-              {:take, [data, 8, every_other]},
-              {:take_bits, [validity, every_other]}
+              {:take, [data, 8, every_other, 0]},
+              {:take_bits, [validity, every_other, 0]}
             ],
             Native.runs?(kernel) do
           timed = :"#{kernel}_timed"
@@ -309,7 +320,7 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
 
         # A slot past the buffer is a fault, answered as a term, never read (macaw_data#101).
         if Native.runs?(:take),
-          do: assert(Kernels.take(data, 8, [3 * n]) == {:fault, :short_buffer})
+          do: assert(Kernels.take(data, 8, <<3 * n::little-32>>, 0) == {:fault, :short_buffer})
       end
     end
   end
