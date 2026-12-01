@@ -68,6 +68,12 @@ this library's copies are the ones its manifest names and the manifest lists eve
 every file this library tracks is within its bound; a planted file past 40 MiB fails, named with its size, and an open segment past 20 MiB fails naming the break, while a file at the bound, a closed segment, an untracked file and a deleted one pass
 ```
 
+**A VM that dies in the Zig `test` job names what it was running** (macaw_data#472, #457, #99). The native kernels are the only native code in the suite's VM, and a fault there that ReleaseSafe doesn't check ends the VM with no ExUnit report: #99's segfault left a log of dots. So the job (and `stress`, which extends it) sets `MACAW_DATA_BREADCRUMBS`, and the suite's formatter `Macaw.Data.Test.Breadcrumb` writes a trail per VM, `breadcrumb-<os pid>.log`, a line as each test starts and as it finishes, each its own unbuffered write, so the trail outlives the VM whatever kills it. The tests started and not finished were in flight. The job raises the core size limit, keeps `ERL_CRASH_DUMP` in the same directory, and after a failed run moves a core the suite's VM left in the checkout there, compressed, with the kernels' library it was running. Its `after_script` prints what each trail says (`elixir ci/breadcrumb.exs DIR`), and the directory is kept as an artifact even when the job fails. The job first runs the script's self-test: a suite in a VM of its own, killed in its third test, must leave a trail naming that test as in flight and the two before it as finished. The test whose deliberate kernel panic ends its own VM (§1.7 of [04](04-operations.md#operations-native)) runs that VM with no core (`ulimit -c 0`): its abort is deliberate, and its core, about 300 MB, would be written on every run and could be taken for the suite's.
+
+```test:data-dependencies-attribution
+a suite killed mid-test leaves a trail naming that test, and only it, in flight and the tests before it finished, passed or failed, with its seed; a trail that ended names none in flight, and a line the VM died writing is skipped
+```
+
 ## 4. Order of work {#data-order}
 
 Built in the family's order of work, which puts first what adopters consume. Each step is done; what each release brought is the CHANGELOG's, and its version mix.exs's, never this spec's (macaw_data#238):

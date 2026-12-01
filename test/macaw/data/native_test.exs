@@ -316,6 +316,9 @@ defmodule Macaw.Data.NativeTest do
   end
 
   describe "a panic" do
+    # The node runs with no core: its abort is deliberate, and where the host dumps cores
+    # (CI does, into the working directory), one of about 300 MB would be written on every
+    # run and could be taken for the suite's own (spec/00 §3, macaw_data#472).
     @tag verifies: "operations-native-panic"
     test "a kernel's panic takes its node down with the panic's message, never silently" do
       # Without the toolchain there is no kernel to panic: the test kernel isn't built either.
@@ -326,7 +329,8 @@ defmodule Macaw.Data.NativeTest do
         elixir = System.find_executable("elixir")
         call = "Macaw.Data.Test.NativePanic.past(7)"
 
-        {out, status} = System.cmd(elixir, ["-pa", ebin, "-e", call], stderr_to_stdout: true)
+        no_core = ["-c", ~S|ulimit -c 0 && exec "$@"|, "sh", elixir, "-pa", ebin, "-e", call]
+        {out, status} = System.cmd("sh", no_core, stderr_to_stdout: true)
 
         assert status != 0
         assert out =~ "panic: index out of bounds: index 7, len 3"
