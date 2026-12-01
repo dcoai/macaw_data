@@ -7,6 +7,9 @@ variables:
   # OTP 29.1.3, past the VM memory-safety fixes since 29.0.5 (#474, for #457); no hexpm image
   # pairs it with Elixir 1.20.4, so Elixir is 1.20.5.
   ELIXIR_IMAGE: hexpm/elixir:1.20.5-erlang-29.1.3-debian-bookworm-20261123-slim
+  # The Rust the kernels' crate builds with (spec/04 §1.7, macaw_data#476), installed by rustup
+  # (`.rustup`): named here alone. Debian's packaged rustc is older than the crate's floor.
+  RUST_VERSION: "1.99.0"
 
 default:
   tags:
@@ -151,6 +154,31 @@ audit:
     - apt-get install -y -qq --no-install-recommends xz-utils > /dev/null
     - mix zig.get
 
+# The Rust kernels' toolchain (spec/04 §1.7, macaw_data#476): rustup's installer, fetched
+# over HTTPS, installs RUST_VERSION with clippy and rustfmt, and gcc is the linker rustc
+# calls. Rust needs a current stable toolchain, which Debian's packages are not.
+.rustup:
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev > /dev/null
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+    - sh rustup-init.sh -y -q --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" --component clippy,rustfmt
+    - rm rustup-init.sh
+    - export PATH="$HOME/.cargo/bin:$PATH"
+    - rustc --version && cargo --version
+
+# The crate on its own: formatted, every Clippy warning (the pedantic group too) an error,
+# with its probes and without, and its unit tests. No Elixir is built.
+rust-lint:
+  extends: .rustup
+  image: $ELIXIR_IMAGE
+  stage: check
+  script:
+    - cd native/macaw_data_kernels
+    - cargo fmt --check
+    - cargo clippy --locked --all-targets -- -D warnings
+    - cargo clippy --locked --all-targets --features probes -- -D warnings
+    - cargo test --locked
+
 # With the toolchain, under `native: :required`: a kernel that fails to build or load fails
 # the job, and every test runs against the kernels.
 test:
@@ -195,6 +223,28 @@ test:
     paths:
       - _build/surfex/transitions.out
       - _build/crash/
+
+# The suite against the Rust kernels (spec/04 §1.7, macaw_data#477): `test`'s variables and
+# crash trail (spec/00 §3, #472), the Rust toolchain in place of Zig, and the build set to
+# the Rust backend under `native: :required`, so a crate that fails to build or load fails
+# the job. A kernel not yet ported runs its Elixir path, and the tests that hold a kernel
+# hold the ported ones (`Native.runs?/1`). The spec's relations are `test`'s to verify.
+test-rust:
+  extends: test
+  variables:
+    MACAW_DATA_NATIVE_BACKEND: rust
+  before_script:
+    - !reference [.elixir, before_script]
+    - !reference [.rustup, before_script]
+  script:
+    - ulimit -c unlimited || echo "the core size limit stays $(ulimit -c), its hard limit"
+    - 'echo "cores: size limit $(ulimit -c), pattern $(cat /proc/sys/kernel/core_pattern)"'
+    - elixir ci/breadcrumb.exs --self-test
+    - mix compile --warnings-as-errors
+    - mix test --warnings-as-errors
+  after_script:
+    - 'if [ "$CI_JOB_STATUS" = failed ]; then for c in core core.[0-9]*; do [ -f "$c" ] || continue; mkdir -p _build/crash; gzip -1 -c "$c" > "_build/crash/$c.gz" && rm "$c"; cp _build/test/lib/macaw_data/priv/native/macaw_data_kernels.so _build/crash/ || true; done; fi'
+    - elixir ci/breadcrumb.exs _build/crash || true
 
 # A flake shows itself (ci/stress.exs, the family's copy, dco-tek/macaw/macaw#280, #286):
 # the weekly schedule whose variable STRESS is true runs the suite 18 times, six at once,
@@ -269,3 +319,7 @@ native-required:
     - 'mix compile > compile.log 2>&1 && { cat compile.log; echo "built without Zig under native required"; exit 1; } || true'
     - cat compile.log
     - 'grep -F "native: :required, but the native kernels can''t be built" compile.log'
+    # The same build of the Rust kernels, with no cargo: it fails, naming what is missing.
+    - 'MACAW_DATA_NATIVE_BACKEND=rust mix compile > compile-rust.log 2>&1 && { cat compile-rust.log; echo "built without cargo under native required"; exit 1; } || true'
+    - cat compile-rust.log
+    - 'grep -F "native: :required, but the native kernels can''t be built: no cargo was found on the PATH" compile-rust.log'

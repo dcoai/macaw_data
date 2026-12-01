@@ -1,8 +1,11 @@
-# A kernel that panics, for the test that a panic is never silent (spec/04 §1.7): built as
-# the kernels are, ReleaseSafe, where the build has the toolchain, and run only in a BEAM
-# of its own.
+# A Zig kernel that panics, for the test that a panic is never silent (spec/04 §1.7): built
+# as the Zig kernels are, ReleaseSafe, where the build compiles them from Zig and has the
+# toolchain, and run only in a BEAM of its own. The Rust kernels' panic is a probe of their
+# own crate (`panic_probe/1`), raised in the caller.
+# The backend is asked by name, so this file compiles again when the build's backend does.
 with {:module, toolchain} <- Code.ensure_compiled(Macaw.Data.Native.Toolchain),
-     {:ok, exe} <- toolchain.detect() do
+     :zig <- Macaw.Data.Native.Kernels.Build.backend(),
+     {:ok, exe} <- toolchain.detect(:zig) do
   System.put_env("ZIG_EXECUTABLE_PATH", exe)
   root = toolchain.staging_root(Mix.Project.build_path(), System.get_env("ZIGLER_STAGING_ROOT"))
   File.mkdir_p!(root)

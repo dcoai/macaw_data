@@ -65,8 +65,8 @@
   %{
     file: "lib/macaw/data/native/kernels.ex",
     call: "Application.compile_env",
-    count: 5,
+    count: 3,
     reason:
-      "native: and native_probes:, build settings (spec/04 §1.7, #288): they decide what is compiled, and a build has one set of kernels, so no call could be passed them; the recorded exception to the family's rule 3"
+      "native:, native_backend: and native_probes:, build settings (spec/04 §1.7, #288, #477), each read once by Macaw.Data.Native.Kernels.Build: they decide what is compiled, and a build has one set of kernels, so no call could be passed them; the recorded exception to the family's rule 3"
   }
 ]

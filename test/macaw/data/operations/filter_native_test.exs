@@ -163,7 +163,7 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
                  (not is_integer(value) or abs(value) < 2 ** 63)) or
               (form in [:time, :zoned, :naive] and test not in [:present, :absent])
 
-          if Native.loaded?() and reads?, do: assert(native != :fallback)
+          if Native.runs?(:filter_mask) and reads?, do: assert(native != :fallback)
         end
 
         run = fn -> Operations.apply!(@registry, [raw], table) end
@@ -182,7 +182,7 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
         node = checked(%{op: "filter", field: "v", test: test, value: value})
         bound = Filter.bound(node, table)
         native = Filter.native(node, view, bound)
-        if Native.loaded?(), do: assert(native != :fallback)
+        if Native.runs?(:filter_mask), do: assert(native != :fallback)
         if native != :fallback, do: assert(native == Filter.chunk_elixir(node, view, bound))
       end
     end
@@ -299,7 +299,8 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
               {:filter_mask, mask},
               {:take, [data, 8, every_other]},
               {:take_bits, [validity, every_other]}
-            ] do
+            ],
+            Native.runs?(kernel) do
           timed = :"#{kernel}_timed"
           {answer, ns} = KernelTime.least(fn -> apply(Kernels, timed, args) end)
           assert answer == apply(Kernels, kernel, args)
@@ -307,7 +308,8 @@ defmodule Macaw.Data.Operations.FilterNativeTest do
         end
 
         # A slot past the buffer is a fault, answered as a term, never read (macaw_data#101).
-        assert Kernels.take(data, 8, [3 * n]) == {:fault, :short_buffer}
+        if Native.runs?(:take),
+          do: assert(Kernels.take(data, 8, [3 * n]) == {:fault, :short_buffer})
       end
     end
   end

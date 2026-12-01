@@ -10,7 +10,12 @@ defmodule Macaw.Data.NativeTest do
 
   doctest Native, only: [enter: 1]
 
-  # The panicking kernel exists where the build has the toolchain.
+  # A term the type checker cannot see through: a scope outside the type, so the refused call
+  # compiles without a warning, and this build's backend and what it built, constants of the
+  # build of which a test reads either branch.
+  defp opaque(term), do: :erlang.binary_to_term(:erlang.term_to_binary(term))
+
+  # The panicking Zig kernel exists where the build compiles the Zig kernels and has Zig.
   @panics Code.ensure_loaded?(Macaw.Data.Test.NativePanic)
 
   describe "loading" do
@@ -79,8 +84,9 @@ defmodule Macaw.Data.NativeTest do
       assert {:fail, _} = Toolchain.decide({:ok, "/zig"}, :fast)
 
       # The toolchain this build found answers in the same shape.
-      assert match?({:ok, _}, Toolchain.detect()) or match?({:absent, _}, Toolchain.detect())
-      assert match?({:ok, _}, Toolchain.detect()) == Native.built?()
+      toolchain = Toolchain.detect(opaque(Native.backend()))
+      assert match?({:ok, _}, toolchain) or match?({:absent, _}, toolchain)
+      assert match?({:ok, _}, toolchain) == Native.built?()
     end
   end
 
@@ -91,8 +97,14 @@ defmodule Macaw.Data.NativeTest do
       assert Toolchain.staging_root("/b/_build/test", "") == "/b/_build/test/zigler"
       assert Toolchain.staging_root("/b/_build/test", "/cache/zigler") == "/cache/zigler"
 
-      # Built with the toolchain, this build staged its kernels in its own path.
-      if Native.built?() do
+      # Built with the toolchain, this build staged its kernels in its own path: Zigler's
+      # staging, or cargo's target directory.
+      assert Toolchain.cargo_target("/b/_build/test") == "/b/_build/test/cargo"
+
+      if opaque(Native.built?()) and opaque(Native.backend()) == :rust,
+        do: assert(File.dir?(Toolchain.cargo_target(Mix.Project.build_path())))
+
+      if opaque(Native.built?()) and opaque(Native.backend()) == :zig do
         root =
           Toolchain.staging_root(Mix.Project.build_path(), System.get_env("ZIGLER_STAGING_ROOT"))
 
@@ -135,7 +147,7 @@ defmodule Macaw.Data.NativeTest do
 
       # The walk counts a few reductions a row; the kernel, a call.
       assert elixir > 2000
-      if Native.loaded?(), do: assert(native < 200), else: assert(native > 2000)
+      if Native.runs?(:ladder), do: assert(native < 200), else: assert(native > 2000)
     end
   end
 
@@ -152,7 +164,7 @@ defmodule Macaw.Data.NativeTest do
       assert {Native.scheduler(big), Native.finish_scheduler(buckets)} == {:dirty, :dirty}
       assert Native.entry_limit() == Native.sync_entries()
 
-      if Native.loaded?() do
+      if Native.runs?(:take_bits) do
         # The bits of a bitmap of `big` bits at every index: a gather past sync_rows/0, made
         # dirty outside the scope. Counted dirty, the call is charged by its time and the
         # count refused; counted inside the scope, it is the gather's plumbing and a call's
@@ -237,9 +249,6 @@ defmodule Macaw.Data.NativeTest do
       receive do: ({^tag, answer} -> answer)
     end
 
-    # A scope the type checker can't see, so the refused call compiles without a warning.
-    defp opaque(term), do: :erlang.binary_to_term(:erlang.term_to_binary(term))
-
     @tag verifies: "operations-native-enter"
     test "enter/1 sets the scope's flag for the rest of a spawned process, never the caller's" do
       big = Native.sync_rows() + 1
@@ -320,9 +329,9 @@ defmodule Macaw.Data.NativeTest do
     # (CI does, into the working directory), one of about 300 MB would be written on every
     # run and could be taken for the suite's own (spec/00 §3, macaw_data#472).
     @tag verifies: "operations-native-panic"
-    test "a kernel's panic takes its node down with the panic's message, never silently" do
+    test "a Zig kernel's panic takes its node down with the panic's message, never silently" do
       # Without the toolchain there is no kernel to panic: the test kernel isn't built either.
-      assert @panics == Native.built?()
+      assert @panics == (opaque(Native.built?()) and opaque(Native.backend()) == :zig)
 
       if @panics do
         ebin = Path.dirname(:code.which(Macaw.Data.Test.NativePanic))
@@ -335,6 +344,113 @@ defmodule Macaw.Data.NativeTest do
         assert status != 0
         assert out =~ "panic: index out of bounds: index 7, len 3"
       end
+    end
+
+    # A Rust panic unwinds to the NIF's edge, where Rustler catches it and raises
+    # `:nif_panicked` in the caller (spec/04 §1.7, macaw_data#477): loud, in the process that
+    # made the call, and the node and its kernels go on answering.
+    @tag verifies: "operations-native-rust-panic"
+    test "a Rust kernel's panic raises in its caller, never answering, and the kernels go on" do
+      if Native.loaded?() and opaque(Native.backend()) == :rust do
+        # Built only with the Rust kernels' probes, so named where the compiler can't check it.
+        kernels = opaque(Native.Kernels)
+        error = assert_raise ErlangError, fn -> kernels.panic_probe(7) end
+        assert error.original == :nif_panicked
+
+        # Inside a step it reaches the step's caller the same way, through `Native.kernel/3`.
+        assert_raise ErlangError, fn -> Native.kernel(:panic_probe, [7], :normal) end
+
+        # The probe below its bound answers, and so does every kernel after the panic.
+        assert kernels.panic_probe(2) == 3
+        data = <<5::little-64, 1::little-64, 9::little-64>>
+        assert Native.kernel(:extremes, [0, data, <<0b111>>, 0, 3], :normal) == {1, 2}
+        assert Native.kernel(:extremes, [0, data, <<0b111>>, 0, 3], :dirty) == {1, 2}
+      end
+    end
+  end
+
+  describe "the backend" do
+    @tag verifies: "operations-native-backend"
+    test "a build compiles one backend's kernels, and a kernel its backend doesn't run answers :fallback" do
+      backend = opaque(Native.backend())
+      assert backend in [:zig, :rust]
+
+      # Every kernel under Zig; under Rust, those ported (macaw_data#476).
+      ported = Native.Kernels.Build.ported()
+      every = for {name, _dirty, _arity} <- Native.Kernels.Build.kernels(), do: name
+      if backend == :zig, do: assert(ported == every)
+      if backend == :rust, do: assert(:extremes in ported and ported -- every == [])
+
+      for name <- every do
+        assert Native.runs?(name) == (Native.loaded?() and name in ported)
+      end
+
+      assert Native.runs?([]) == true
+      assert Native.runs?(every) == (Native.loaded?() and ported == every)
+
+      # Not yet ported, a kernel answers `:fallback` on either scheduler, so its step runs
+      # the Elixir path; called through `Native.kernel/3` as a step calls it.
+      if Native.loaded?() do
+        for {name, dirty, arity} <- Native.Kernels.Build.kernels(), name not in ported do
+          args = List.duplicate(0, arity)
+          assert apply(Native.Kernels, name, args) == :fallback
+          assert apply(Native.Kernels, dirty, args) == :fallback
+          assert Native.kernel(name, args, :normal) == :fallback
+          assert Native.kernel(name, args, :dirty) == :fallback
+        end
+      end
+
+      # The digest covers the backend's own sources.
+      extension = if backend == :rust, do: ".rs", else: ".zig"
+      sources = opaque(Native.Kernels.Build.sources())
+      assert sources != [] and Enum.all?(sources, &(Path.extname(&1) == extension))
+      assert sources == Enum.sort_by(sources, &Path.basename/1)
+    end
+
+    @tag verifies: "operations-native-backend"
+    test "a backend other than :zig or :rust fails the build, whatever the toolchain and the native: setting" do
+      assert Toolchain.decide(:zig, {:ok, "/zig"}, :optional) == :build
+      assert Toolchain.decide(:rust, {:absent, "no cargo"}, :optional) |> elem(0) == :skip
+      assert {:fail, message} = Toolchain.decide(:rust, {:absent, "no cargo"}, :required)
+      assert message =~ "native: :required" and message =~ "no cargo"
+
+      for mode <- [:optional, :required] do
+        assert {:fail, message} = Toolchain.decide(:go, {:ok, "/go"}, mode)
+        assert message =~ "native_backend: :go is not :zig or :rust"
+      end
+
+      assert {:absent, why} = Toolchain.detect(:go)
+      assert why =~ "native_backend: :go"
+    end
+
+    @tag verifies: "operations-native-config"
+    test "the Rust toolchain is Rustler, the crate and a cargo whose rustc is at least the crate's rust-version" do
+      # The crate's floor, read from its manifest.
+      floor = Toolchain.rust_version(File.read!(Path.join(Toolchain.crate(), "Cargo.toml")))
+      assert floor =~ ~r/^\d+\.\d+(\.\d+)?$/
+      assert Toolchain.rust_version("[package]\nname = \"x\"\n") == nil
+
+      # Debian bookworm's rustc, 1.63, is below it; a newer one is not.
+      assert {:absent, why} =
+               Toolchain.rustc_at_least("rustc 1.63.0 (4b91a6ea7 2022-08-08)\n", floor)
+
+      assert why =~ "rustc 1.63.0 is older than the crate's rust-version #{floor}"
+      assert Toolchain.rustc_at_least("rustc 1.99.0 (b940084d7 2026-09-28)\n", floor) == :ok
+      assert Toolchain.rustc_at_least("rustc #{floor}.0\n", "1.91") == :ok
+      assert Toolchain.rustc_at_least("rustc 1.99.0\n", nil) == :ok
+      assert {:absent, garbled} = Toolchain.rustc_at_least("error: no toolchain\n", floor)
+      assert garbled =~ "no version"
+
+      # A build whose sources hold no crate, as the package does while it ships the Zig
+      # kernels, has no Rust toolchain, Rustler or not.
+      assert {:absent, missing} = Toolchain.detect_rust("/nowhere/macaw_data_kernels")
+
+      assert missing =~ "Rustler is not among the dependencies" or
+               missing =~ "crate is not in this build"
+
+      # The toolchain this build found for Rust answers in the same shape.
+      assert match?({:ok, _}, Toolchain.detect(:rust)) or
+               match?({:absent, _}, Toolchain.detect(:rust))
     end
   end
 end

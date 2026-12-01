@@ -1,28 +1,89 @@
+alias Macaw.Data.Native.Kernels.Build
 alias Macaw.Data.Native.Toolchain
 
-# When the toolchain changes, this file compiles again (`__mix_recompile__?/0`). The check
-# is a module of its own, with no NIF, because Mix loads every module that defines one
-# before it compiles, to ask it: asked of the kernels, it loaded the previous build's
-# library, and the rebuilt one, written to the same path, then bound that library still
-# (macaw_data#300). Mix recompiles by file, so the kernels are rebuilt all the same.
+# What this build compiles of the native kernels (spec/04 §1.7), read once, from its build
+# settings and its toolchain: the one module that reads them, with no NIF. Mix loads every
+# module that defines `__mix_recompile__?/0` before it compiles, to ask it: asked of the
+# kernels, it loaded the previous build's library, and the rebuilt one, written to the same
+# path, then bound that library still (macaw_data#300). So the toolchain is asked here, and
+# when it changes this file compiles again; Mix recompiles by file, so the kernels are
+# rebuilt all the same.
 defmodule Macaw.Data.Native.Kernels.Build do
   @moduledoc false
-  @toolchain Toolchain.detect()
+
+  # The build settings (spec/04 §1.7, macaw_data#288): each decides what is compiled, and a
+  # build has one set of kernels. `native_backend:` is this project's own switch while the
+  # kernels move from Zig to Rust (macaw_data#476): the suite runs against either, and Zig
+  # stays the default until it is removed (macaw_data#482).
+  @backend Application.compile_env(:macaw_data, :native_backend, :zig)
+  @mode Application.compile_env(:macaw_data, :native, :optional)
+  @probes Application.compile_env(:macaw_data, :native_probes, false)
+  @toolchain Toolchain.detect(@backend)
+
+  # Every kernel, by its normal and its dirty scheduler's name, with its arity, and those each
+  # backend runs. A kernel its backend doesn't run answers `:fallback`, so its step runs the
+  # Elixir path, as it does for a form no kernel reads.
+  @kernels [
+    {:ladder, :ladder_dirty, 10},
+    {:m4_finish, :m4_finish_dirty, 6},
+    {:lttb_finish, :lttb_finish_dirty, 2},
+    {:group_sum, :group_sum_dirty, 10},
+    {:filter_mask, :filter_mask_dirty, 11},
+    {:take, :take_dirty, 3},
+    {:take_bits, :take_bits_dirty, 2},
+    {:extremes, :extremes_dirty, 5}
+  ]
+  @ported %{zig: Enum.map(@kernels, &elem(&1, 0)), rust: [:extremes]}
+
+  @sources if(@backend == :rust,
+             do: Path.join([Toolchain.crate(), "src", "*.rs"]),
+             else: Path.join(__DIR__, "*.zig")
+           )
+           |> Path.wildcard()
+           |> Enum.sort_by(&Path.basename/1)
 
   @doc false
-  def __mix_recompile__?, do: Toolchain.detect() != @toolchain
+  def __mix_recompile__?, do: Toolchain.detect(@backend) != @toolchain
+
+  @doc false
+  def backend, do: @backend
+
+  @doc false
+  def mode, do: @mode
+
+  @doc false
+  def probes?, do: @probes
+
+  @doc false
+  def toolchain, do: @toolchain
+
+  @doc false
+  # `:build`, `{:skip, warning}` or `{:fail, message}` (`Toolchain.decide/3`).
+  def decision, do: Toolchain.decide(@backend, @toolchain, @mode)
+
+  @doc false
+  def built?, do: decision() == :build
+
+  @doc false
+  def kernels, do: @kernels
+
+  @doc false
+  # The kernels this build's backend runs: every one under Zig, those ported under Rust.
+  def ported, do: Map.get(@ported, @backend, [])
+
+  @doc false
+  # The sources the kernels' digest covers (`digest/0`), in name order: the Zig files beside
+  # this one, or the crate's `src/*.rs`.
+  def sources, do: @sources
 end
 
-# The native kernels (spec/04 §1.7), compiled from kernels.zig when this build has the
-# toolchain (`Toolchain.detect/0`), else a module of the same functions, never called, as
-# `Macaw.Data.Native.loaded?/0` is false. Which one is decided at compile time, under
-# `config :macaw_data, native:`, and decided again when the toolchain changes.
-case Toolchain.decide(
-       Toolchain.detect(),
-       Application.compile_env(:macaw_data, :native, :optional)
-     ) do
-  :build ->
-    {:ok, exe} = Toolchain.detect()
+# The native kernels (spec/04 §1.7), compiled from kernels.zig or from the Rust crate when
+# this build has its backend's toolchain (`Toolchain.detect/1`), else a module of the same
+# functions, never called, as `Macaw.Data.Native.loaded?/0` is false. Which one is decided
+# at compile time (`Build.decision/0`), and decided again when the toolchain changes.
+case {Build.backend(), Build.decision()} do
+  {:zig, :build} ->
+    {:ok, exe} = Build.toolchain()
     # Zigler runs Zig from a staging directory; it is given the executable itself.
     System.put_env("ZIG_EXECUTABLE_PATH", exe)
     # A staging directory of this build's own (`Toolchain.staging_root/2`, macaw_data#72).
@@ -32,7 +93,6 @@ case Toolchain.decide(
 
     defmodule Macaw.Data.Native.Kernels do
       @moduledoc false
-      @mode Application.compile_env(:macaw_data, :native, :optional)
 
       # kernels.zig imports a file per kernel family; a change to any of them rebuilds.
       for file <- Path.wildcard(Path.join(__DIR__, "*.zig")), do: @external_resource(file)
@@ -64,7 +124,7 @@ case Toolchain.decide(
       # with its allocations counted and the `fail_at`th failed, answering `{answer,
       # allocations, live}`. Built only under `config :macaw_data, native_probes: true`,
       # this project's test configuration; an adopter's build exports none.
-      @probes if(Application.compile_env(:macaw_data, :native_probes, false),
+      @probes if(Build.probes?(),
                 do: [
                   ladder_probe: [],
                   m4_finish_probe: [],
@@ -98,28 +158,74 @@ case Toolchain.decide(
         [],
         __ENV__
       )
-
-      @doc false
-      def built?, do: true
-
-      @doc false
-      def mode, do: @mode
     end
 
-  {:skip, warning} ->
+  {:rust, :build} ->
+    defmodule Macaw.Data.Native.Kernels do
+      @moduledoc false
+      # The kernels in Rust (native/macaw_data_kernels), built through Rustler with the
+      # `cargo` the toolchain check found, in release mode, which keeps every check the Zig
+      # kernels' ReleaseSafe keeps (the crate's Cargo.toml). Cargo writes under this build's
+      # own path (`Toolchain.cargo_target/1`). The probes are a cargo feature, on under
+      # `native_probes: true` as the Zig kernels' are, so the NIFs the library holds are the
+      # functions below, which its load requires.
+      {:ok, cargo} = Build.toolchain()
+
+      use Rustler,
+        otp_app: :macaw_data,
+        crate: :macaw_data_kernels,
+        path: Toolchain.crate(),
+        cargo: {:bin, cargo},
+        mode: :release,
+        features: if(Build.probes?(), do: ["probes"], else: []),
+        env: [{"CARGO_TARGET_DIR", Toolchain.cargo_target(Mix.Project.build_path())}]
+
+      # Each `_dirty` kernel is its namesake on a dirty CPU scheduler (lib.rs), for a call past
+      # what a normal scheduler takes within 1 ms (`Macaw.Data.Native.scheduler/1`).
+
+      @doc false
+      def abi, do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def digest, do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def extremes(_form, _data, _validity, _first, _count), do: :erlang.nif_error(:not_loaded)
+
+      @doc false
+      def extremes_dirty(_form, _data, _validity, _first, _count),
+        do: :erlang.nif_error(:not_loaded)
+
+      # A kernel not yet ported (`Build.ported/0`) is a function here, on either scheduler,
+      # that answers `:fallback`, as a kernel does where the Elixir path answers: its step
+      # runs the Elixir path, and no caller changes. The atom is read back from its external
+      # term, as a NIF's answer is a term the compiler can't see: answered as a literal, the
+      # type checker would hold every caller's other clauses unreachable and warn.
+      @fallback :erlang.term_to_binary(:fallback)
+
+      for {name, dirty, arity} <- Build.kernels(),
+          name not in Build.ported(),
+          kernel <- [name, dirty] do
+        @doc false
+        def unquote(kernel)(unquote_splicing(List.duplicate(Macro.var(:_, nil), arity))),
+          do: :erlang.binary_to_term(@fallback)
+      end
+
+      # A kernel that panics (probes.rs), for the test that a panic is never silent: Rustler
+      # raises it in the caller as `:nif_panicked`.
+      if Build.probes?() do
+        @doc false
+        def panic_probe(_n), do: :erlang.nif_error(:not_loaded)
+      end
+    end
+
+  {_backend, {:skip, warning}} ->
     # Printed, not a compiler diagnostic: an adopter's `--warnings-as-errors` build without
-    # Zig is a supported build, not a failed one.
+    # the toolchain is a supported build, not a failed one.
     IO.puts(:stderr, "warning: " <> warning)
 
     defmodule Macaw.Data.Native.Kernels do
       @moduledoc false
-      @mode Application.compile_env(:macaw_data, :native, :optional)
-
-      @doc false
-      def built?, do: false
-
-      @doc false
-      def mode, do: @mode
 
       @doc false
       def abi, do: :erlang.nif_error(:not_built)
@@ -184,17 +290,13 @@ case Toolchain.decide(
         do: :erlang.nif_error(:not_built)
     end
 
-  {:fail, _message} ->
-    # `native: :required` and no toolchain: the build fails, in the module's own body so
-    # the raise is the module's (spec/04 §1.7). A module body sees no variable from
-    # outside it, so the decision is read again here.
+  {_backend, {:fail, _message}} ->
+    # `native: :required` and no toolchain, or a setting refused: the build fails, in the
+    # module's own body so the raise is the module's (spec/04 §1.7). A module body sees no
+    # variable from outside it, so the decision is read again here.
     defmodule Macaw.Data.Native.Kernels do
       @moduledoc false
-      {:fail, message} =
-        Toolchain.decide(
-          Toolchain.detect(),
-          Application.compile_env(:macaw_data, :native, :optional)
-        )
+      {:fail, message} = Build.decision()
 
       raise CompileError, description: message
     end

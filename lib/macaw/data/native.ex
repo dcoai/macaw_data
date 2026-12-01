@@ -1,7 +1,8 @@
 defmodule Macaw.Data.Native do
   @moduledoc """
   The optional native kernels (spec/04 §1.7): Zig, compiled through Zigler when the build
-  has a Zig of the version Zigler targets, each reading a column's packed Arrow buffers in
+  has a Zig of the version Zigler targets, or, while they are ported (macaw_data#476), Rust,
+  compiled through Rustler when the build selects them and has a cargo; each reading a column's packed Arrow buffers in
   place and answering exactly what the step's Elixir path answers. Without them every step
   runs its Elixir path, with the same results.
 
@@ -21,25 +22,28 @@ defmodule Macaw.Data.Native do
   require Logger
 
   alias Macaw.Data.Native.Kernels
+  alias Macaw.Data.Native.Kernels.Build
 
   @key {__MODULE__, :loaded?}
   @elixir {__MODULE__, :elixir}
   @normal {__MODULE__, :normal_schedulers}
-  # The interface version kernels.zig answers (`abi/0`), so a stale library is not used.
+  # The interface version the kernels answer (`abi/0`), so a stale library is not used.
   @abi 8
-  # The CRC-32 of the kernels' Zig sources in name order, as kernels.zig's `digest/0`
-  # computes it when it compiles: the start refuses a library built from other sources,
-  # which `abi` alone, bumped by hand, never sees (macaw_data#300). A file kernels.zig
-  # leaves out of its digest makes the two differ, so it fails the start, never quietly.
-  @sources __DIR__
-           |> Path.join("native/*.zig")
-           |> Path.wildcard()
-           |> Enum.sort_by(&Path.basename/1)
+  # The CRC-32 of the kernels' sources in name order, as their `digest/0` computes it when
+  # they compile (kernels.zig, or the crate's build.rs): the start refuses a library built
+  # from other sources, which `abi` alone, bumped by hand, never sees (macaw_data#300). A file
+  # kernels.zig leaves out of its digest makes the two differ, so it fails the start, never
+  # quietly.
+  @sources Build.sources()
   for file <- @sources, do: @external_resource(file)
   @digest @sources |> Enum.map(&File.read!/1) |> :erlang.crc32()
   # Which module this build compiled, the kernels or their stub, read when this one compiles:
-  # a constant, so the start of a build without the kernels never reaches the probe.
-  @built Kernels.built?()
+  # a constant, so the start of a build without the kernels never reaches the probe. Read of
+  # `Build`, which has no NIF, so compiling this module never loads the kernels' library.
+  @built Build.built?()
+  # The kernels this build's backend runs (`runs?/1`): every one under Zig, those ported so
+  # far under Rust (macaw_data#476).
+  @ported Build.ported()
   @sync_rows 8_192
   @finish_buckets 1_024
   @sync_entries 2_048
@@ -193,11 +197,26 @@ defmodule Macaw.Data.Native do
 
   @doc "Whether this build compiled the native kernels (the toolchain was present)."
   @spec built?() :: boolean()
-  def built?, do: Kernels.built?()
+  def built?, do: @built
 
   @doc "The `native:` setting this build was compiled under: `:optional` or `:required`."
   @spec mode() :: :optional | :required
-  def mode, do: Kernels.mode()
+  def mode, do: Build.mode()
+
+  @doc false
+  # The backend this build compiled the kernels from, `:zig` or `:rust`: this project's own
+  # switch while the kernels move to Rust (`native_backend:`, macaw_data#476).
+  @spec backend() :: :zig | :rust
+  def backend, do: Build.backend()
+
+  @doc false
+  # Whether this build's kernels are loaded and run kernel `name`, or every kernel of a list:
+  # every kernel under Zig; under Rust, those ported so far. A kernel its backend doesn't run
+  # answers `:fallback`, so its step runs the Elixir path. The suite asks this where a test
+  # holds a kernel, or a pipeline of them, to its own answer or cost.
+  @spec runs?(atom() | [atom()]) :: boolean()
+  def runs?(names) when is_list(names), do: Enum.all?(names, &runs?/1)
+  def runs?(name) when is_atom(name), do: loaded?() and name in @ported
 
   @doc """
   The most rows a kernel call works on a normal scheduler, 8,192, one canonical chunk: a
@@ -256,7 +275,9 @@ defmodule Macaw.Data.Native do
 
   @doc false
   # Kernel `name` called with `args` on `scheduler` (`scheduler/1`'s, `finish_scheduler/1`'s),
-  # its answer read through `answer/3`. Every kernel call is made here.
+  # its answer read through `answer/3`. Every kernel call is made here. A kernel this build's
+  # backend doesn't run (`runs?/1`) answers `:fallback`, which every caller reads as the
+  # Elixir path's to answer.
   @spec kernel(atom(), [term()], :normal | :dirty) :: term()
   def kernel(name, args, :normal), do: answer(name, apply(Kernels, name, args), args)
   def kernel(name, args, :dirty), do: answer(name, apply(Kernels, dirty(name), args), args)

@@ -87,6 +87,10 @@ defmodule Macaw.Data.MixProject do
       # runs. 0.16.0 targets Zig 0.16.0 (`.tool-versions`). Optional, so an adopter opts in
       # by listing it: its zig_doc pins ex_doc to 0.39.1, which no adopter should inherit.
       {:zigler, "~> 0.16.0", runtime: false, optional: true},
+      # The Rust kernels (spec/04 §1.7, macaw_data#476), built through Rustler at compile time
+      # when this build selects them (`native_backend: :rust`) and a cargo is present; a build
+      # tool only, optional like zigler, which they replace once every kernel is ported.
+      {:rustler, "~> 0.38.0", runtime: false, optional: true},
       # `Macaw.Data.Source.Telemetry` (spec/01 §10.3) attaches to `:telemetry`, optional
       # like nx (which requires it): without it the module compiles and its collector
       # answers `{:error, :no_telemetry}`. `telemetry_metrics` is the tests' real

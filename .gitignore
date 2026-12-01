@@ -9,3 +9,9 @@ macaw_data-*.tar
 
 # Zigler's copies of a module's Zig source, written beside it at compile time.
 .Elixir.*.zig
+
+# Cargo's output from a lint or test run in the crate itself; a Mix build writes the
+# crate's under its own build path (`<build path>/cargo`).
+/native/macaw_data_kernels/target/
+# Rustler writes the crate's library to the project's priv/native, then into the build.
+/priv/

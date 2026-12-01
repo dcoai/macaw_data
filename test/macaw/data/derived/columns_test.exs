@@ -196,6 +196,70 @@ defmodule Macaw.Data.Derived.ColumnsTest do
     end
   end
 
+  # The accessors' property above holds whichever path answers, so a kernel that answered
+  # `:fallback` everywhere would pass it: here the kernel itself is held to the first least
+  # and greatest present slot, read in Elixir, for each form, at any offset, on either
+  # scheduler (macaw_data#477, the Rust port's parity).
+  @tag verifies: "derived-columns-native"
+  property "the extremes kernel, where this build runs it, answers each form's first least and greatest present slot" do
+    if Native.runs?(:extremes) do
+      check all(
+              {form, values} <-
+                one_of([
+                  tuple({constant(0), list_of(one_of([integer(), constant(nil)]))}),
+                  tuple({constant(2), list_of(one_of([integer(-2000..2000), constant(nil)]))}),
+                  tuple({constant(1), list_of(one_of([float(), integer(-9..9), constant(nil)]))})
+                ]),
+              first <- integer(0..max(length(values), 0)),
+              count <- integer(0..(length(values) - first)),
+              max_runs: 300
+            ) do
+        data =
+          for v <- values, into: <<>> do
+            case {form, v} do
+              {_, nil} -> if form == 2, do: <<0::32>>, else: <<0::64>>
+              {0, v} -> <<v::little-signed-64>>
+              {2, v} -> <<v::little-signed-32>>
+              {1, v} -> <<v * 1.0::little-float-64>>
+            end
+          end
+
+        bits = for v <- values, do: if(v == nil, do: 0, else: 1)
+        pad = rem(8 - rem(length(bits), 8), 8)
+
+        validity =
+          (bits ++ List.duplicate(0, pad))
+          |> Enum.chunk_every(8)
+          |> Enum.map(fn byte -> byte |> Enum.reverse() |> Integer.undigits(2) end)
+          |> :binary.list_to_bin()
+
+        present =
+          for {v, i} <- values |> Enum.slice(first, count) |> Enum.with_index(),
+              v != nil,
+              do: {v * 1.0, i}
+
+        expected =
+          case present do
+            [] ->
+              nil
+
+            _ ->
+              {_, lo} =
+                Enum.reduce(present, fn {v, i}, {b, j} -> if v < b, do: {v, i}, else: {b, j} end)
+
+              {_, hi} =
+                Enum.reduce(present, fn {v, i}, {b, j} -> if v > b, do: {v, i}, else: {b, j} end)
+
+              {lo, hi}
+          end
+
+        args = [form, data, validity, first, count]
+        assert Native.kernel(:extremes, args, :normal) == expected
+        assert Native.kernel(:extremes, args, :dirty) == expected
+      end
+    end
+  end
+
   @tag verifies: "derived-columns-native"
   test "a whole canonical chunk and a long input read through the kernels as through Elixir" do
     n = 20_000

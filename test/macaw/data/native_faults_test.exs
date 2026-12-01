@@ -26,6 +26,7 @@ defmodule Macaw.Data.NativeFaultsTest do
   test "every kernel answers what it can't read as {:fault, reason}, on either scheduler" do
     if Native.loaded?() do
       for {name, args, reason} <- @cases,
+          Native.runs?(name),
           kernel <- [name, :"#{name}_dirty"] do
         assert apply(Macaw.Data.Native.Kernels, kernel, args) == {:fault, reason},
                "#{kernel} with #{inspect(args)}"
@@ -47,7 +48,7 @@ defmodule Macaw.Data.NativeFaultsTest do
     assert error.message =~ "native kernel take answered the fault :short_buffer"
     assert error.message =~ "[{:binary, 3}, 8, {:list, 2}]"
 
-    if Native.loaded?() do
+    if Native.runs?(:take_bits) do
       assert_raise RuntimeError,
                    ~r/native kernel take_bits answered the fault :short_buffer/,
                    fn ->

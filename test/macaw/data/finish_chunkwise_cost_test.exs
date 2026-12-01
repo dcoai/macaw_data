@@ -50,7 +50,7 @@ defmodule Macaw.Data.FinishChunkwiseCostTest do
       assert 3 * elixir_warm <= elixir_whole,
              "#{inspect(reduce)}: warm #{elixir_warm} of #{elixir_whole}"
 
-      if Native.loaded?() do
+      if Native.runs?([:ladder, :m4_finish, :lttb_finish, :take, :take_bits]) do
         {kernels_whole, _} = Work.reductions(whole, native: :normal_schedulers)
         {kernels_warm, _} = Work.reductions(warm, native: :normal_schedulers)
 

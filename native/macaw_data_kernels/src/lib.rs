@@ -1,0 +1,73 @@
+//! macaw_data's native kernels in Rust (spec/04 §1.7, macaw_data#476): each reads a column's
+//! packed Arrow buffers (spec/01 §1.1) in place and answers exactly what the step's Elixir
+//! path answers. Ported one for one from the Zig kernels, with the same names, arities and
+//! answers, and a normal and a dirty-scheduler NIF for each.
+//!
+//! Safe Rust: a slice is bounds-checked and integer overflow panics in every build
+//! (Cargo.toml's release profile), so a fault the checks catch panics rather than reading
+//! past a buffer. Rustler catches the panic at the NIF's edge and raises `:nif_panicked` in
+//! the calling process, loud, never a silent wrong answer. Floating point is IEEE without
+//! reassociation or contraction, Rust's only mode, so an expression rounds as the Elixir
+//! path's does.
+//!
+//! This file is the NIFs' surface alone; each family lives in its own file:
+//! - `buffers.rs`: binaries in place, bitmaps, little-endian reads, the answers' faults;
+//! - `extremes.rs`: a column's first least and greatest slot (spec/02 §2.2);
+//! - `probes.rs`: the suite's probes, built only with the `probes` feature.
+
+mod buffers;
+mod extremes;
+#[cfg(feature = "probes")]
+mod probes;
+
+use rustler::{Env, Term};
+
+/// The CRC-32 of `src/*.rs` in name order, computed by `build.rs` when the crate builds.
+mod sources {
+    include!(concat!(env!("OUT_DIR"), "/digest.rs"));
+}
+
+/// The kernels' interface version, read once at start (`Macaw.Data.Native`): the library
+/// answers only when it is the version the Elixir side was compiled against. The same as
+/// the Zig kernels', whose interface each ported kernel keeps.
+#[rustler::nif]
+fn abi() -> u32 {
+    8
+}
+
+/// The CRC-32 of the kernels' own Rust sources (macaw_data#300): `Macaw.Data.Native`
+/// computes the same of the files it was compiled beside, and the start refuses a library
+/// whose sources differ, so a stale library can never answer.
+#[rustler::nif]
+fn digest() -> u32 {
+    sources::DIGEST
+}
+
+/// The first least and greatest present slot of a view (`extremes.rs`).
+#[rustler::nif(name = "extremes")]
+fn extremes_normal<'a>(
+    env: Env<'a>,
+    form: u8,
+    data: Term<'a>,
+    validity: Term<'a>,
+    first: usize,
+    count: usize,
+) -> Term<'a> {
+    extremes::extremes(env, form, data, validity, first, count)
+}
+
+/// `extremes` on a dirty CPU scheduler, for a call past what a normal scheduler takes within
+/// 1 ms (`Macaw.Data.Native.scheduler/1`).
+#[rustler::nif(name = "extremes_dirty", schedule = "DirtyCpu")]
+fn extremes_dirty<'a>(
+    env: Env<'a>,
+    form: u8,
+    data: Term<'a>,
+    validity: Term<'a>,
+    first: usize,
+    count: usize,
+) -> Term<'a> {
+    extremes::extremes(env, form, data, validity, first, count)
+}
+
+rustler::init!("Elixir.Macaw.Data.Native.Kernels");

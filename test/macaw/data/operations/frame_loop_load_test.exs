@@ -34,7 +34,15 @@ defmodule Macaw.Data.Operations.FrameLoopLoadTest do
     saturated = counts(window, cache, warm)
     :ok = Saturate.stop(busy)
 
-    if Native.loaded?() do
+    if Native.runs?([
+         :ladder,
+         :m4_finish,
+         :lttb_finish,
+         :filter_mask,
+         :group_sum,
+         :take,
+         :take_bits
+       ]) do
       # Within the counter's one residue, `:maps.from_list/1`'s charge (Macaw.Data.Test.Work):
       # 4 reductions at most on these, measured; 16 allowed (macaw_data#66). A dirty call
       # charged by its time moved them by up to 45 % (macaw_data#60).

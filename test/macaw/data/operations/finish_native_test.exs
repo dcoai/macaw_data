@@ -89,7 +89,7 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
         {m, bound} = merged(M4, m4, input, context)
         elixir = M4.refs(m, bound.extent, width)
         native = Ladder.m4_native(m, bound.extent, width)
-        if Native.loaded?(), do: assert(native != :fallback)
+        if Native.runs?(:m4_finish), do: assert(native != :fallback)
         if native != :fallback, do: assert(:lists.usort(native) == :lists.usort(elixir))
 
         lttb = checked(%{op: "lttb", fields: ["t", "v"], n: n})
@@ -98,7 +98,7 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
         unless bound.whole? do
           elixir = Lttb.refs(l, n)
           native = Ladder.lttb_native(l, n)
-          if Native.loaded?(), do: assert(native != :fallback)
+          if Native.runs?(:lttb_finish), do: assert(native != :fallback)
           if native != :fallback, do: assert(native == elixir)
         end
 
@@ -121,7 +121,7 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
       m4 = checked(%{op: "m4", fields: ["t", "v"], width: 10})
       {m, bound} = merged(M4, m4, input, %{})
 
-      if Native.loaded?() do
+      if Native.runs?([:m4_finish, :lttb_finish]) do
         assert is_list(Ladder.m4_native(m, bound.extent, 10))
 
         assert is_list(
@@ -159,7 +159,7 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
         assert Table.equal?(run.(), Native.elixir(run))
       end
 
-      if Native.loaded?() do
+      if Native.runs?(:lttb_finish) do
         {l, _bound} = merged(Lttb, checked(%{op: "lttb", fields: ["t", "v"], n: 9}), wide, %{})
         assert Ladder.lttb_native(l, 9) == :fallback
       end
@@ -183,11 +183,11 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
       for p <- [sync, dirty] do
         native = Ladder.m4_native(p, {0, 8 * n}, 1000)
 
-        if Native.loaded?(),
+        if Native.runs?(:m4_finish),
           do: assert(:lists.usort(native) == :lists.usort(M4.refs(p, {0, 8 * n}, 1000)))
 
         native = Ladder.lttb_native(p, 1000)
-        if Native.loaded?(), do: assert(native == Lttb.refs(p, 1000))
+        if Native.runs?(:lttb_finish), do: assert(native == Lttb.refs(p, 1000))
       end
 
       if Native.loaded?() do
@@ -197,7 +197,8 @@ defmodule Macaw.Data.Operations.FinishNativeTest do
         for {kernel, args} <- [
               {:m4_finish, [pieces, 2, 1, 0, 8 * n, 1000]},
               {:lttb_finish, [pieces, 1000]}
-            ] do
+            ],
+            Native.runs?(kernel) do
           timed = :"#{kernel}_timed"
           {answer, ns} = KernelTime.least(fn -> apply(Kernels, timed, args) end)
           assert answer == apply(Kernels, kernel, args)

@@ -54,7 +54,8 @@ defmodule Macaw.Data.PackedReadersCostTest do
     assert work < work_budget, "#{what}, reductions on the Elixir path: #{work}"
     assert words < words_budget, "#{what}, words on the Elixir path: #{words}"
 
-    with true <- Native.loaded?(), {:ok, budget} <- Map.fetch(@kernels_budgets, what) do
+    with true <- Native.runs?([:ladder, :m4_finish, :lttb_finish, :group_sum, :take, :take_bits]),
+         {:ok, budget} <- Map.fetch(@kernels_budgets, what) do
       {work, _result} = Work.reductions(fun, native: :normal_schedulers)
       assert work < budget, "#{what}, reductions with the kernels: #{work}"
     end
