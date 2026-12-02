@@ -4,11 +4,8 @@
 #     elixir ci/adopter_boot.exs [--ref REF] [--work DIR]
 #
 # - The package is `mix hex.build --unpack` of the working tree, or, with `--ref`, of
-#   `git archive REF` (its dependencies fetched first), as a release is checked. While a
-#   family dependency is pinned by git until the family's release (macaw_base and
-#   macaw_units, dco-tek/macaw/macaw#478), Hex refuses to build a package, so the package is the files
-#   `package()` names, its exclude patterns applied, as Hex would unpack them; the adopter
-#   then fetches the git dependencies as an adopter of the release would fetch it from Hex.
+#   `git archive REF` (its dependencies fetched first), as a release is checked. Every
+#   dependency is on Hex (#487), so the package is exactly what `mix hex.publish` uploads.
 # - The package must hold the kernels' crate (its manifest, lockfile, build script and
 #   sources), so an adopter with a cargo builds the kernels from source, and no build output
 #   of it (`target/`), which a lint or test run in the crate writes (macaw_data#482).
@@ -80,45 +77,15 @@ defmodule AdopterBoot do
     dir
   end
 
-  # Hex's package, unpacked; or, while Hex refuses only because a dependency is not on Hex
-  # (a git pin before the family's release), the same files copied as Hex selects them.
+  # Hex's package, unpacked: every dependency is on Hex (#487), so a refusal is a failure.
   defp package(source, pkg) do
     case run("hex.build", source, ["hex.build", "--unpack", "-o", pkg], @clean_env) do
       {_out, 0} ->
         :ok
 
-      {out, status} ->
-        if out =~ "only Hex packages can be dependencies" do
-          IO.puts("\n==> a dependency is not on Hex yet: the package's files copied instead")
-          copy_package(source, pkg)
-        else
-          IO.puts("adopter boot FAILED: hex.build exited #{status}")
-          System.halt(1)
-        end
-    end
-  end
-
-  # `package()`'s `files:`, every file under each (dotfiles too), less its
-  # `exclude_patterns:`, as Hex expands them.
-  defp copy_package(source, pkg) do
-    Mix.start()
-
-    package =
-      Mix.Project.in_project(:macaw_data, source, fn _ -> Mix.Project.config()[:package] end)
-
-    excluded = Keyword.get(package, :exclude_patterns, [])
-
-    for entry <- Keyword.fetch!(package, :files),
-        path <- [
-          Path.join(source, entry)
-          | Path.wildcard(Path.join([source, entry, "**"]), match_dot: true)
-        ],
-        File.regular?(path),
-        relative = Path.relative_to(path, source),
-        not Enum.any?(excluded, &Regex.match?(&1, relative)) do
-      target = Path.join(pkg, relative)
-      File.mkdir_p!(Path.dirname(target))
-      File.cp!(path, target)
+      {_out, status} ->
+        IO.puts("adopter boot FAILED: hex.build exited #{status}")
+        System.halt(1)
     end
   end
 

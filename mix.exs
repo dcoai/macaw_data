@@ -65,21 +65,13 @@ defmodule Macaw.Data.MixProject do
     [
       # What every Macaw package shares (spec/00 §1): names, faults and their formatter, the
       # canonical encoding and digest that is a schema's version, and the optional-callback
-      # check. Pinned to its main by commit, at macaw_base#1's merge, until the family's
-      # release (dco-tek/macaw/macaw#478 step 3). CI fetches it like the family's other git
-      # dependencies, and macaw_base's job token allowlist names this project.
-      {:macaw_base,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_base.git",
-       ref: "3da126d35435f7a44625d5063780258964c8bec1"},
+      # check. From Hex since the family's release (dco-tek/macaw/macaw#478 step 9, #487).
+      {:macaw_base, "~> 0.1.0"},
       # Units as meaning (spec/03): UCUM codes, the currency extension, conversion and the
       # fixed list of quantities, which schemas check and combined sources convert by; it
-      # brings ucum. Pinned to its main by commit, at macaw_units#2's merge, until the
-      # family's release (dco-tek/macaw/macaw#478 step 4). Its macaw_base pin is the one
-      # above. CI fetches it like macaw_base, and macaw_units' job token allowlist names this
-      # project. macaw_format (presentation) is no dependency: nothing here formats.
-      {:macaw_units,
-       git: "git@gitlab.conet.yarina.org:dco-tek/macaw/macaw_units.git",
-       ref: "2ae8303da5545297c4af3cfee79cedf44f79a0a6"},
+      # brings ucum. From Hex since the family's release, on the same macaw_base. macaw_format
+      # (presentation) is no dependency: nothing here formats.
+      {:macaw_units, "~> 0.1.0"},
       # Optional readers at the table's edge (spec/01 §1.1): a host that has either gets
       # its tensors or `Table.Reader` sources read into a table; one that has neither never
       # fetches them.

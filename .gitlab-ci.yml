@@ -25,13 +25,10 @@ stages:
   variables:
     MIX_ENV: test
   before_script:
-    # macaw_base and macaw_units are taken by git until the family's release
-    # (dco-tek/macaw/macaw#478), fetched over HTTPS with this job's token: the image has no git,
-    # and the SSH URLs in mix.exs need a key CI lacks. Each one's job token allowlist names this
-    # project. Every job that fetches dependencies extends this one (`.rust` too), so each has
-    # the rewrite.
+    # Every dependency comes from Hex (#487). The slim image has no git, which surfex reads
+    # the commit a run tested with, so it is installed here for every job that extends this
+    # one (`.rust` too).
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.conet.yarina.org/".insteadOf "git@gitlab.conet.yarina.org:"
     - mix local.hex --force
     - mix local.rebar --force
     # Compiled dependencies come from the group's depdep store (scripts/depdep.exs,
