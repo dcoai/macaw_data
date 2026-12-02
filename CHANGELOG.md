@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.21.1 (2026-12-02)
+
+**Faults are worded on any reason: macaw_base 0.1.1 is required** (#488).
 
 ### Changes
 
