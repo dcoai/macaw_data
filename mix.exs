@@ -66,7 +66,7 @@ defmodule Macaw.Data.MixProject do
       # What every Macaw package shares (spec/00 §1): names, faults and their formatter, the
       # canonical encoding and digest that is a schema's version, and the optional-callback
       # check. From Hex since the family's release (dco-tek/macaw/macaw#478 step 9, #487).
-      {:macaw_base, "~> 0.1.0"},
+      {:macaw_base, "~> 0.1.1"},
       # Units as meaning (spec/03): UCUM codes, the currency extension, conversion and the
       # fixed list of quantities, which schemas check and combined sources convert by; it
       # brings ucum. From Hex since the family's release, on the same macaw_base. macaw_format

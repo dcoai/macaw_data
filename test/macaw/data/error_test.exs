@@ -138,6 +138,17 @@ defmodule Macaw.Data.ErrorTest do
       assert sentence.([{[:x], {:odd, 1}}], []) == "x: {:odd, 1}"
     end
 
+    # macaw_base 0.1.0 raised on both (dco-tek/macaw/macaw_base#5, #6), so a reason built
+    # from a caller's input could make wording its error raise; 0.1.1 is required (#488).
+    @tag verifies: "data-errors-twins"
+    test "an improper list as the reason, and a fault at an improper path, are worded" do
+      improper = [{[], false} | false]
+      assert is_binary(Exception.message(Error.exception(reason: improper)))
+
+      message = Exception.message(Error.exception(reason: [{[:a | :b], :required}]))
+      assert message =~ "is required"
+    end
+
     @tag verifies: "data-errors-twins"
     test "a twin with words of its own keeps them, and the term rides along" do
       # Units moved to macaw_units, whose twins raise its own error (#469); a twin of this
