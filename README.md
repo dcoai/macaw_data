@@ -29,7 +29,7 @@ Macaw's data layer (spec/00 §4): the interaction event, the data model, the sou
 Depends on `macaw_base` (what every Macaw package shares: names, faults, the canonical encoding and digest) and `macaw_units` (units and quantities as meaning, which a schema checks and a combined source converts by; it brings `ucum`), both from Hex ([spec/03](https://github.com/dcoai/macaw_data/blob/main/spec/03-units.md#units)). Formats, aliases and a quantity's presentation are `macaw_format`'s, which macaw_data does not depend on; `table` and `nx` are optional, for reading their sources into a table, `telemetry` is optional, for `Macaw.Data.Source.Telemetry`, and `rustler` is optional, a build tool for the native kernels (`{:rustler, "~> 0.38.0", runtime: false}` with a `cargo` whose `rustc` is at least the crate's `rust-version`; the package carries the crate, built from source; without them every step runs its Elixir path). From Hex:
 
 ```elixir
-{:macaw_data, "~> 0.20.0"}
+{:macaw_data, "~> 0.21.0"}
 ```
 
 Part of [Macaw](https://github.com/dcoai/macaw).

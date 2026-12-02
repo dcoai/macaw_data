@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.21.0 (2026-12-02)
+
+**The family's split: macaw_data stands on macaw_base and macaw_units from Hex, reads no document, and its kernels are Rust** (dco-tek/macaw/macaw#478, #467, #469, #454, #482, #487). What every Macaw package shares is macaw_base's, units as meaning are macaw_units', presentation is macaw_format's, and the definition readers are macaw's, so each module is renamed once, in this release; Upgrading lists every rename with what to call instead. The native kernels are a Rust crate built through Rustler, which replaces Zig. `m4` and `lttb` over many small chunks now cost a fixed budget per chunk (#486).
 
 ### Upgrading from 0.20.x
 
